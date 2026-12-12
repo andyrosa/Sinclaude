@@ -1311,6 +1311,17 @@ class Simulator {
       return;
     }
 
+    // Preserved RAM can still hold a runnable program at the load address.
+    if (!result.instructionDetails.some(detail => detail.opcodes.length > 0)) {
+      this.setState(STATE.NOT_READY);
+      this.instructionDetails = [];
+      if (this.highlightedPC !== null && this.highlightedPC !== undefined) this.clearHighlight();
+      this.clearAddressAndOpcodesColumns();
+      this.setMagazineListing(Z80Assembler.EMPTY_LISTING, false);
+      this.updateURL(sourceCode);
+      return;
+    }
+
     this.loadAddress = result.loadAddress;
     this.releaseAllKeys();
     this.resetBeepPorts();
@@ -1318,6 +1329,7 @@ class Simulator {
 
     // Store instruction details for opcode display and line mapping
     this.instructionDetails = result.instructionDetails;
+    this.highlightedPC = null;
     this.renderAssemblyLines();
 
     // Clear stale screen contents before loading any explicit screen data or code.
@@ -1453,6 +1465,8 @@ class Simulator {
 
       case STATE.STEPPING:
         this.stopContinuousExecution();
+        // Break can stop at the same address the display saw while running.
+        this.lastPC = null;
         // Auto-collapse sections on narrow viewports to save screen space
         if (this.isNarrowViewport()) {
           [this.listingSection, this.consoleSection].forEach((section) => {
@@ -1541,6 +1555,7 @@ class Simulator {
     const essentialTimers = new Set([
       this.displayUpdateInterval,
       this.runLoopInterval,
+      this.currentStageTimer,
       window.versionChecker ? window.versionChecker.versionCheckInterval : null,
     ]);
     this.activeTimers.forEach((timerId) => {
@@ -1798,7 +1813,6 @@ class Simulator {
 
       if (result.error) {
         this.setState(STATE.STEPPING);
-        this.lastPC = null;
         this.updateHardwareDisplay();
         userMessageAboutBug("CPU error during run", `${result.error}`);
         return;
@@ -1900,15 +1914,11 @@ class Simulator {
 
     // Find the last source line that corresponds to the current PC (to skip labels)
     let targetLine = null;
-    for (let i = 0; i < this.instructionDetails.length; i++) {
-      const detail = this.instructionDetails[i];
-      if (detail && detail.startAddress === pc) {
-        targetLine = i;
-      } else if (
-        detail &&
-        detail.startAddress !== null &&
-        detail.startAddress > pc
-      ) {
+    // ORG can move backwards, and the loader writes overlapping segments in source order.
+    for (let index = this.instructionDetails.length - 1; index >= 0; index--) {
+      const detail = this.instructionDetails[index];
+      if (detail.startAddress === pc && detail.opcodes.length > 0) {
+        targetLine = index;
         break;
       }
     }

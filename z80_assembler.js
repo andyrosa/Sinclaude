@@ -102,6 +102,9 @@ const assemblerCharset = typeof module !== 'undefined' && module.exports
 
 class Z80Assembler {
     static MEMORY_SIZE = 65536;
+    static EMPTY_LISTING = "No machine code generated.";
+    static RELATIVE_MIN = -128;
+    static RELATIVE_MAX = 127;
     static DIRECTIVE_OPERANDS = {
         ORG: [1, 1], EQU: [1, 1], DB: [1, Infinity], DEFB: [1, Infinity],
         DEFW: [1, Infinity], DEFS: [1, 2], END: [0, 1],
@@ -186,6 +189,7 @@ class Z80Assembler {
         this.symbols = {}; // Single symbol table for labels and constants
         this.dbLengths = {}; // Dictionary mapping DB symbol names to their string lengths
         this.errors = [];
+        this.hexLiterals = new Map();
         this.loadAddress = 0; // Default to address 0
         this.currentAddress = 0; // Default to address 0
         this.parsedLines = [];
@@ -194,6 +198,17 @@ class Z80Assembler {
 
         // --- First Pass: Parse lines, define symbols, and calculate addresses ---
         this._performFirstPass();
+        // A forward reference in a layout expression must not change from a
+        // number to a symbol between passes, especially for allocation sizes.
+        for (const [name, line] of this.hexLiterals) {
+            if (Object.hasOwn(this.symbols, name)) {
+                this.errors.push({
+                    line,
+                    address: this.instructionDetails[line - 1].startAddress,
+                    message: `Define '${name}' before using it here, or prefix the hex literal with 0.`
+                });
+            }
+        }
 
         // --- Second Pass: Generate machine code (only with a complete symbol table) ---
         if (this.errors.length === 0) {
@@ -349,9 +364,9 @@ class Z80Assembler {
      * - Reports errors related to undefined labels or out-of-range values.
      */
     _performSecondPass() {
-        this.currentAddress = 0;
-
         for (const parsed of this.parsedLines) {
+            // A failed line emits no bytes, but its reserved space still counts.
+            this.currentAddress = this.instructionDetails[parsed.lineNum - 1].startAddress;
             try {
                 this._secondPassLine(parsed);
             } catch (e) {
@@ -365,9 +380,7 @@ class Z80Assembler {
 
         // Skip directives that don't generate code
         if (!mnemonic || ['ORG', 'EQU', 'END'].includes(mnemonic)) {
-            if (mnemonic === 'ORG') {
-                this.currentAddress = this._evaluateExpression(parsed.operands[0], this.symbols, parsed.lineNum);
-            } else if (mnemonic === 'END' && parsed.operands.length === 1) {
+            if (mnemonic === 'END' && parsed.operands.length === 1) {
                 // Accept the optional END address used by existing sample sources.
                 const address = this._evaluateExpression(parsed.operands[0], this.symbols, parsed.lineNum);
                 Z80Assembler._requireRange(address, 0, 65535, 'END address');
@@ -401,7 +414,6 @@ class Z80Assembler {
 
         // Store the opcodes in the instruction details for this source line
         this.instructionDetails[parsed.lineNum - 1].opcodes = bytes;
-        this.currentAddress += bytes.length;
     }
 
 
@@ -511,8 +523,11 @@ class Z80Assembler {
                     const targetAddr = this._evaluateExpression(operandStr, symbols, parsedLine.lineNum);
                     Z80Assembler._requireRange(targetAddr, 0, 65535, 'Relative jump address');
                     // Relative offset is from the address *after* the instruction
-                    const offset = targetAddr - (this.currentAddress + instruction.size);
-                    if (offset < -128 || offset > 127) {
+                    const distance = targetAddr - (this.currentAddress + instruction.size);
+                    const halfMemory = Z80Assembler.MEMORY_SIZE / 2;
+                    const offset = distance < -halfMemory ? distance + Z80Assembler.MEMORY_SIZE
+                        : distance >= halfMemory ? distance - Z80Assembler.MEMORY_SIZE : distance;
+                    if (offset < Z80Assembler.RELATIVE_MIN || offset > Z80Assembler.RELATIVE_MAX) {
                         throw new Error(`Relative jump target out of range. Offset is ${offset}.`);
                     }
                     bytes.push(offset & 0xFF); // Two's complement representation
@@ -1106,14 +1121,16 @@ class Z80Assembler {
         // Check if the entire operand is wrapped in balanced parentheses.
         // The first '(' must only be closed by the last ')'.
         let depth = 0;
+        // A character literal can contain a parenthesis without grouping anything.
+        const grouping = operand.replace(/'(?:\\.|[^'\\])'/g, '0');
 
-        for (let i = 0; i < operand.length; i++) {
-            if (operand[i] === '(') {
+        for (let index = 0; index < grouping.length; index++) {
+            if (grouping[index] === '(') {
                 depth++;
-            } else if (operand[i] === ')') {
+            } else if (grouping[index] === ')') {
                 depth--;
                 // If the first opening paren closes before the end, it's not a pure memory ref
-                if (depth === 0 && i < operand.length - 1) {
+                if (depth === 0 && index < grouping.length - 1) {
                     return false;
                 }
             }
@@ -1170,7 +1187,7 @@ class Z80Assembler {
         const addresses = Object.keys(memory).map(Number);
 
         if (addresses.length === 0) {
-            return "No machine code generated.";
+            return Z80Assembler.EMPTY_LISTING;
         }
 
         const minAddress = addresses.reduce((lowest, addr) => Math.min(lowest, addr));
@@ -1391,12 +1408,6 @@ class ExpressionParser {
     parseIdentifierOrFunction() {
         const identifier = this.parseIdentifier();
 
-        // An identifier such as FFH or 0AH is a hex number with an H suffix
-        const hexValue = this.hexSuffixValueOrNull(identifier);
-        if (hexValue !== null) {
-            return hexValue;
-        }
-
         // Check if it's a function call
         if (this.peek() === '(') {
             this.next(); // consume '('
@@ -1479,6 +1490,14 @@ class ExpressionParser {
             return symbol;
         }
         
+        // An identifier such as FFH or 0AH is a hex number with an H suffix
+        // only when the program has no symbol with that name.
+        const hexValue = this.hexSuffixValueOrNull(identifier);
+        if (hexValue !== null) {
+            this.assembler.hexLiterals.set(upperName, this.lineNum);
+            return hexValue;
+        }
+
         throw new Error(`Unknown symbol: '${identifier}'`);
     }
 

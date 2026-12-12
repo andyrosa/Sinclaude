@@ -128,8 +128,9 @@ Selecting a bundled sample creates a short `sample` link. Assembling edited or c
 - If the URL contains saved "asm" source or a catalog selection ("sample" or "run"), the app loads it and starts through the audio gate
 - If it does not, it loads the default assembly
 - If the user clicks "Assemble and Run" and it succeeds:
-  - the program counter is set to the lowest ORG (or 0 if none is used)
-  - SP is set to 65535
+  - The simulator sets the program counter to the address of the first `ORG` directive in source order, or to 0 if the source has no `ORG` directive.
+  - The simulator preserves the stack pointer (SP) when it reloads a running program.
+  - For all other starts through "Assemble and Run", the simulator sets SP to 65535.
   - Memory and registers are not cleared
   - The emulator state changes to "state_free_running"
 - The buttons available in "state_free_running" are:
