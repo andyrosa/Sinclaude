@@ -154,7 +154,7 @@ Selecting a bundled sample creates a short `sample` link. Assembling edited or c
 - `ui.js`: User interface controls and event handling
 - `scroll_target.js`: Scroll positioning and navigation utilities
 - `styles.css`: CSS styling for the web interface
-- `constants_and_css_vars.js`: Core configuration values and CSS variables
+- `constants_and_css_vars.js`: Core configuration values
 - `console-utils.js`: Logging infrastructure
 - `clipboard-utils.js`: Clipboard functionality utilities
 - `initialization.js`: Application startup handler — initializes the simulator after all scripts load

@@ -47,37 +47,6 @@ const STATE = {
     STEPPING: 'state_stepping'
 };
 
-// Z-Index layering constants to avoid conflicts
-const Z_INDEX = {
-    BASE: 1,                    // Base layer for normal elements
-    MENU_DROPDOWN: 100,         // Menu dropdown
-    MODAL_BACKDROP: 900,        // Modal backdrops
-    EXPANDED_ELEMENT: 1000,     // Expanded textarea/elements
-    RESTORE_MESSAGE: 1001,      // Restore message overlay
-    TOOLTIP: 1100,              // Tooltips
-    NOTIFICATION: 1200,         // Notifications
-    DEBUG_OVERLAY: 9000,        // Debug overlays
-    MAXIMUM: 9999               // Maximum z-index for critical overlays
-};
-
-// Z_INDEX property name to CSS variable name, e.g. MENU_DROPDOWN -> --z-menu-dropdown
-function zIndexCssVariableName(key) {
-    return '--z-' + key.toLowerCase().replace(/_/g, '-');
-}
-
-function setCssVariables() {
-    const root = document.documentElement;
-
-    // Expose the Z-Index constants to the stylesheets
-    for (const key of Object.keys(Z_INDEX)) {
-        root.style.setProperty(zIndexCssVariableName(key), Z_INDEX[key]);
-    }
-}
-// setCssVariables uses document, which exists only in the browser
-if (typeof document !== 'undefined') {
-    setCssVariables();
-}
-
 // Export for Node.js
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = { formatHex2, formatHex4, RUN_BATCH_INSTRUCTIONS,

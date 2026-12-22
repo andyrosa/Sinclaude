@@ -6,13 +6,12 @@
  *
  * @param {string} target - Selector for the highlighted line.
  * @param {string} anchor - Selector for the step button.
- * @returns {{scrolled: boolean, delta: number, scroller: Element}} info
  */
 function scrollNearestKeepAnchorVisible(target, anchor) {
   const el = document.querySelector(target);
   const btn = document.querySelector(anchor);
 
-  if (!el || !btn) return { scrolled: false, delta: 0, scroller: null };
+  if (!el || !btn) return;
 
   // Find the scrollable ancestor that will actually move.
   const getScroller = (node) => {
@@ -42,7 +41,7 @@ function scrollNearestKeepAnchorVisible(target, anchor) {
 
   // Already fully visible? do nothing.
   if (elTop >= 0 && elBottom <= scrollerRect.height) {
-    return { scrolled: false, delta: 0, scroller };
+    return;
   }
 
   // Minimal movement ("nearest") to reveal the element.
@@ -54,7 +53,7 @@ function scrollNearestKeepAnchorVisible(target, anchor) {
     desiredDelta = Math.abs(up) <= Math.abs(down) ? up : down;
   } else if (elTop < 0) {
     desiredDelta = elTop; // negative => scroll up
-  } else if (elBottom > scrollerRect.height) {
+  } else {
     desiredDelta = elBottom - scrollerRect.height; // positive => scroll down
   }
 
@@ -77,13 +76,5 @@ function scrollNearestKeepAnchorVisible(target, anchor) {
     delta = Math.max(lowerAllowed, Math.min(upperAllowed, desiredDelta));
   }
 
-  if (delta === 0) return { scrolled: false, delta: 0, scroller };
-
-  const behavior = 'smooth';
-  if (isWindowScroller) {
-    window.scrollBy({ top: delta, behavior });
-  } else {
-    scroller.scrollBy({ top: delta, behavior });
-  }
-  return { scrolled: true, delta, scroller };
+  if (delta !== 0) scroller.scrollBy({ top: delta, behavior: 'smooth' });
 }

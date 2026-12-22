@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { eventTarget } = require('./node_simulator_harness.js');
 
 const ZX81 = require('./zx81_charset.js');
 const sources = ['zx81_charset.js', 'constants_and_css_vars.js', 'z80_assembler.js', 'z80_cpu_emulator.js',
@@ -11,39 +12,6 @@ const initialization = fs.readFileSync(require.resolve('./initialization.js'), '
 // Stub browser services and presentation only. Assembly, CPU execution, URL loading,
 // state transitions, button rendering, audio lifecycle and timers are the real code.
 function fixture(url = 'https://example.test/simulator.html', storage = new Map(), extraSamples = []) {
-  function eventTarget() {
-    const listeners = new Map();
-    return {
-      classList: { toggle() {}, add() {} },
-      children: [],
-      _html: '',
-      set innerHTML(value) { this._html = value; this.children = []; },
-      get innerHTML() { return this._html; },
-      appendChild(child) { this.children.push(child); },
-      setPointerCapture() {},
-      focus() {}, scrollIntoView() {},
-      addEventListener(type, callback, options = false) {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type).add({ callback, capture: options === true || options.capture === true });
-      },
-      removeEventListener(type, callback) {
-        for (const entry of listeners.get(type) || []) {
-          if (entry.callback === callback) listeners.get(type).delete(entry);
-        }
-      },
-      emit(type, details = {}) {
-        const event = { type, target: this, defaultPrevented: false, propagationStopped: false,
-          preventDefault() { this.defaultPrevented = true; },
-          stopImmediatePropagation() { this.propagationStopped = true; }, ...details };
-        const entries = [...(listeners.get(type) || [])].sort((a, b) => b.capture - a.capture);
-        for (const entry of entries) {
-          if (listeners.get(type).has(entry)) entry.callback(event);
-          if (event.propagationStopped) break;
-        }
-        return event;
-      },
-    };
-  }
   const controls = eventTarget();
   const elements = new Map();
   const localStorage = {
@@ -58,7 +26,6 @@ function fixture(url = 'https://example.test/simulator.html', storage = new Map(
   const documentStub = Object.assign(eventTarget(), {
     hidden: false,
     body: eventTarget(),
-    documentElement: { style: { setProperty() {} } },
     getElementById: id => {
       if (audioUI[id]) return audioUI[id];
       if (id === 'executionControls') return controls;
@@ -117,7 +84,6 @@ function fixture(url = 'https://example.test/simulator.html', storage = new Map(
     setMagazineListing(text, isError) { this.listing = { text, isError }; },
     updateHardwareDisplay() { this.displayedPC = this.cpu.PC; },
   });
-  sim.initializeCharacterMappings();
   sim.initializeKeyMappings();
   sim.initializePreferences(catalog);
   sim.setupSampleControls();

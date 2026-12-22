@@ -21,6 +21,12 @@ const REGISTER_FILE_SIZE = 8;
 // CB-prefixed rotate/shift operation numbers (bits 3-5 of the second opcode byte)
 const CB_SHIFT_SLL = 6; // Undocumented on the real chip and not implemented here
 
+// Reading the clock costs about as much as dozens of emulated instructions, so a deadline
+// is checked once per this many instructions (a power of two, tested with a bit mask) ...
+const DEADLINE_CHECK_INSTRUCTIONS = 256;
+// ... or this many LDIR bytes, because one LDIR instruction can copy 64K
+const DEADLINE_CHECK_BLOCK_BYTES = 4096;
+
 class Z80CPU {
     constructor() {
         this.regs = new Uint8Array(REGISTER_FILE_SIZE);
@@ -44,6 +50,7 @@ class Z80CPU {
         this.shadowFlagZ = false;
         this.shadowFlagC = false;
         this.halted = false;
+        this.blockBytesSinceClockRead = 0;
     }
 
     // Register snapshot for callers outside the emulator (display, tests)
@@ -102,15 +109,19 @@ class Z80CPU {
 
         // Reset halted state when starting execution
         this.halted = false;
+        this.blockBytesSinceClockRead = 0;
 
         // Store memory and iomap references for helper functions
         this.memory = memory;
         this.iomap = iomap;
 
         for (let i = 0; i < steps && !this.halted && !error; i++) {
-            // Amortize clock reads over small groups; a large LDIR batch must still
-            // yield to the UI. Unbudgeted tests and benchmarks retain their step count.
-            if (deadline !== Infinity && (i & 31) === 0 && performance.now() >= deadline) break;
+            // Unbudgeted tests and benchmarks retain their step count.
+            if (deadline !== Infinity && ((i & (DEADLINE_CHECK_INSTRUCTIONS - 1)) === 0
+                || this.blockBytesSinceClockRead >= DEADLINE_CHECK_BLOCK_BYTES)) {
+                this.blockBytesSinceClockRead = 0;
+                if (performance.now() >= deadline) break;
+            }
             const instructionAddress = this.PC;
             try {
                 error = this.executeInstruction();
@@ -648,6 +659,7 @@ class Z80CPU {
                         let bc = this.getBC();
 
                         // do-while: real Z80 decrements BC before testing, so BC=0 on entry means 65536 transfers
+                        this.blockBytesSinceClockRead += bc || 65536;
                         do {
                             // Copy byte from (HL) to (DE)
                             memory[de] = memory[hl];

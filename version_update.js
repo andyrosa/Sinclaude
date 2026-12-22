@@ -1,13 +1,11 @@
 // Version checking system - manages automatic version checking and update dialogs
 
 window.versionChecker = {
-  currentVersionTimestamp: null,
   versionCheckInterval: null,
   updateDialogOverlay: null, // set while the update dialog is open
 
   // Initialize version checking system
-  init: function(timerManager) {
-    this.timerManager = timerManager;
+  init: function() {
     this.resumeVersionChecking();
 
     // A user coming back to the tab is the moment a new build matters most
@@ -25,19 +23,16 @@ window.versionChecker = {
       return;
     }
 
-    // Get current version timestamp
-    if (typeof BUILD_VERSION_BY_YAML !== "undefined") {
-      this.currentVersionTimestamp = BUILD_VERSION_BY_YAML().buildDate;
-    }
-
-    // Only check if we have current version timestamp
-    if (!this.currentVersionTimestamp) {
+    const currentBuildDate = typeof BUILD_VERSION_BY_YAML !== "undefined" ? BUILD_VERSION_BY_YAML().buildDate : null;
+    if (!currentBuildDate) {
       return;
     }
 
-    this.checkForVersionUpdate((newVersion) => {
-      if (newVersion) {
-        this.showUpdateDialog(newVersion);
+    // Reloading version.js replaces BUILD_VERSION_BY_YAML with the deployed build's version
+    loadVersionWithCallback(() => {
+      const deployedVersion = BUILD_VERSION_BY_YAML();
+      if (deployedVersion.buildDate && deployedVersion.buildDate !== currentBuildDate) {
+        this.showUpdateDialog(deployedVersion);
       }
     });
   },
@@ -96,34 +91,14 @@ window.versionChecker = {
 
   // Start the periodic check; also used to resume after dialog cancellation
   resumeVersionChecking: function() {
-    if (!this.versionCheckInterval && this.timerManager) {
-      this.versionCheckInterval = this.timerManager.createTimer(
-        () => this.checkForVersionChange(),
-        VERSION_CHECK_INTERVAL_MS,
-        true
-      );
+    if (!this.versionCheckInterval) {
+      this.versionCheckInterval = setInterval(() => this.checkForVersionChange(), VERSION_CHECK_INTERVAL_MS);
     }
   },
 
-  // Cleanup method for timer management
+  // Stop the periodic check
   cleanup: function() {
-    if (this.versionCheckInterval && this.timerManager) {
-      this.timerManager.clearTimer(this.versionCheckInterval);
-      this.versionCheckInterval = null;
-    }
-  },
-
-  // Reload version.js and call back with the new build info, or null when unchanged
-  checkForVersionUpdate: function(callback) {
-    const savedTimestamp = this.currentVersionTimestamp;
-    loadVersionWithCallback(function() {
-      const newBuildDate = typeof BUILD_VERSION_BY_YAML !== "undefined" ? BUILD_VERSION_BY_YAML().buildDate : null;
-
-      if (newBuildDate && newBuildDate !== savedTimestamp) {
-        callback(BUILD_VERSION_BY_YAML());
-      } else {
-        callback(null);
-      }
-    });
+    clearInterval(this.versionCheckInterval);
+    this.versionCheckInterval = null;
   }
 };

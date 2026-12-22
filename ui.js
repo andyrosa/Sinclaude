@@ -17,13 +17,11 @@ function expandAssemblyTextarea() {
 }
 
 function showAbout() {
-  const versionInfo = getFormattedVersionInfo();
-
   let aboutText =
     "Sinclaude\n\nA vanilla HTML/CSS/JavaScript Sinclair ZX81/Z80 emulator that runs entirely in the browser, co-written with Claude Opus 4.1 on launch date; updated with Fable 5.1 about a year later.";
 
-  if (versionInfo) {
-    aboutText += `\n\nCommit: ${versionInfo.shortCommit}`;
+  if (typeof BUILD_VERSION_BY_YAML !== "undefined") {
+    aboutText += `\n\nCommit: ${BUILD_VERSION_BY_YAML().shortCommit || "Unknown"}`;
   }
 
   alert(aboutText);
@@ -41,28 +39,6 @@ function toggleRetroFontsFromMenu() {
   window.sinclaude.setUseSinclairFont(!window.sinclaude.useSinclairFont);
   updateRetroFontsToggle();
   closeMenu();
-}
-
-function getFormattedVersionInfo() {
-  if (typeof BUILD_VERSION_BY_YAML === "undefined") {
-    return null;
-  }
-
-  const versionData = BUILD_VERSION_BY_YAML();
-
-  // Convert buildDate to local time with error handling
-  let buildDateLocal = "Unknown";
-  if (versionData.buildDate) {
-    const buildDate = new Date(versionData.buildDate);
-    if (!isNaN(buildDate.getTime())) {
-      buildDateLocal = buildDate.toLocaleString();
-    }
-  }
-
-  return {
-    localBuildDate: buildDateLocal,
-    shortCommit: versionData.shortCommit || "Unknown",
-  };
 }
 
 // DOM-dependent setup waits for DOM ready

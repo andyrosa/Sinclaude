@@ -12,9 +12,7 @@ assert.equal(invaderResult.success, true, JSON.stringify(invaderResult.errors));
 durationClose(decodeBeepDuration(invaderAssembler.symbols.MISSILE_BEEP_DURATION), 2);
 durationClose(decodeBeepDuration(invaderAssembler.symbols.BOMB_BEEP_DURATION), 4);
 const memory = new Uint8Array(65536);
-for (const line of result.instructionDetails) {
-  if (line.opcodes.length) memory.set(line.opcodes, line.startAddress);
-}
+Z80Assembler.loadOpcodesIntoMemory(memory, result.instructionDetails);
 const occupied = new Set();
 for (const line of result.instructionDetails) {
   for (let i = 0; i < line.opcodes.length; i++) {

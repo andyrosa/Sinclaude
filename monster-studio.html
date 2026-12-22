@@ -114,9 +114,7 @@
         if (!assembled.success) throw new Error(JSON.stringify(assembled.errors));
         const symbols = assembler.symbols;
         const memory = new Uint8Array(65536);
-        for (const line of assembled.instructionDetails) {
-          if (line.opcodes.length) memory.set(line.opcodes, line.startAddress);
-        }
+        Z80Assembler.loadOpcodesIntoMemory(memory, assembled.instructionDetails);
         const cpu = new Z80CPU();
         const ports = new Uint8Array(256);
         const distance = document.getElementById('distance');

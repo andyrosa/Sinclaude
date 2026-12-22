@@ -1,21 +1,6 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
+const { eventTarget, loadSimulatorClass } = require('./node_simulator_harness.js');
 
-function eventTarget() {
-  const listeners = new Map();
-  return {
-    classList: { toggle() {} },
-    addEventListener(type, handler) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(handler);
-    },
-    emit(type, data = {}) {
-      const event = { target: { tagName: 'DIV' }, preventDefault() {}, ...data };
-      for (const handler of listeners.get(type) || []) handler(event);
-    },
-  };
-}
 const section = eventTarget();
 const touchKeyboard = Object.assign(eventTarget(), { value: '', tagName: 'TEXTAREA' });
 section.contains = target => target === section || target === touchKeyboard;
@@ -29,18 +14,14 @@ const documentStub = Object.assign(eventTarget(), {
 const windowStub = eventTarget();
 const timers = new Map();
 let timerId = 0;
-const context = vm.createContext({
-  ZX81: require('./zx81_charset.js'),
+const Simulator = loadSimulatorClass({
   document: documentStub, window: windowStub,
   localStorage: { getItem: () => null, setItem() {} },
   setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
 });
-const Simulator = vm.runInContext(
-  fs.readFileSync(require.resolve('./simulator.js'), 'utf8') + '\nSimulator;', context);
 const simulator = Object.create(Simulator.prototype);
 simulator.ioMap = new Uint8Array(256);
 simulator.activeTimers = new Set();
-simulator.initializeCharacterMappings();
 simulator.initializeKeyMappings();
 simulator.initializePreferences();
 simulator.setupKeyboard();

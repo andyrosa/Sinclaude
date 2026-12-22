@@ -282,7 +282,7 @@ class Z80Assembler {
 
         // Process ORG directive first to set addresses before processing labels
         if (parsed.mnemonic && parsed.mnemonic.toUpperCase() === 'ORG') {
-            const origin = this._evaluateExpression(parsed.operands[0], this.symbols, lineNum);
+            const origin = this._evaluateExpression(parsed.operands[0], lineNum);
             this.currentAddress = Z80Assembler._requireRange(origin, 0, 65535, 'ORG address');
             // Only set load address on the first ORG directive
             if (!this.firstOrgFound) {
@@ -322,7 +322,7 @@ class Z80Assembler {
                         this._reportError(lineNum, `Duplicate symbol definition: '${parsed.label}'`);
                         return true; // Stop processing on duplicate symbol error
                     } else {
-                        this.symbols[parsed.label.toUpperCase()] = this._evaluateExpression(parsed.operands[0], this.symbols, lineNum);
+                        this.symbols[parsed.label.toUpperCase()] = this._evaluateExpression(parsed.operands[0], lineNum);
                     }
                     break;
                 case 'DB':
@@ -382,7 +382,7 @@ class Z80Assembler {
         if (!mnemonic || ['ORG', 'EQU', 'END'].includes(mnemonic)) {
             if (mnemonic === 'END' && parsed.operands.length === 1) {
                 // Accept the optional END address used by existing sample sources.
-                const address = this._evaluateExpression(parsed.operands[0], this.symbols, parsed.lineNum);
+                const address = this._evaluateExpression(parsed.operands[0], parsed.lineNum);
                 Z80Assembler._requireRange(address, 0, 65535, 'END address');
             }
             return;
@@ -398,9 +398,9 @@ class Z80Assembler {
                 bytes = this._generateDataWords(parsed);
                 break;
             case 'DEFS': {
-                const size = this._evaluateExpression(parsed.operands[0], this.symbols, parsed.lineNum);
+                const size = this._evaluateExpression(parsed.operands[0], parsed.lineNum);
                 const fill = parsed.operands.length > 1
-                    ? this._evaluateExpression(parsed.operands[1], this.symbols, parsed.lineNum)
+                    ? this._evaluateExpression(parsed.operands[1], parsed.lineNum)
                     : 0;
                 Z80Assembler._requireRange(fill, -128, 255, 'DEFS fill byte');
                 bytes = Array(size).fill(fill & 0xFF);
@@ -425,7 +425,7 @@ class Z80Assembler {
      */
     _parseLine(line, lineNum) {
         // Use the ExpressionParser for proper lexical analysis
-        const parser = new ExpressionParser(line, this.symbols, lineNum, this);
+        const parser = new ExpressionParser(line, lineNum, this);
         return parser.parseLine();
     }
 
@@ -485,20 +485,19 @@ class Z80Assembler {
      */
     _generateInstructionBytes(instruction, parsedLine) {
         const bytes = [...instruction.opcodes];
-        const symbols = this.symbols;
 
         instruction.operands.forEach((pattern, i) => {
             const operandStr = parsedLine.operands[i];
 
             switch (pattern) {
                 case Z80Assembler.OPERAND.IMM8: {
-                    const value = this._evaluateExpression(operandStr, symbols, parsedLine.lineNum);
+                    const value = this._evaluateExpression(operandStr, parsedLine.lineNum);
                     Z80Assembler._requireRange(value, -128, 255, '8-bit immediate value');
                     bytes.push(value & 0xFF);
                     break;
                 }
                 case Z80Assembler.OPERAND.IMM16: {
-                    const value = this._evaluateExpression(operandStr, symbols, parsedLine.lineNum);
+                    const value = this._evaluateExpression(operandStr, parsedLine.lineNum);
                     Z80Assembler._requireRange(value, -32768, 65535, '16-bit immediate value');
                     bytes.push(...this._wordToLittleEndianBytes(value));
                     break;
@@ -506,7 +505,7 @@ class Z80Assembler {
                 case Z80Assembler.OPERAND.MEM8: {
                     // Extract value from inside parentheses, e.g., "(255)" for I/O port
                     const portStr = operandStr.slice(1, -1);
-                    const value = this._evaluateExpression(portStr, symbols, parsedLine.lineNum);
+                    const value = this._evaluateExpression(portStr, parsedLine.lineNum);
                     Z80Assembler._requireRange(value, 0, 255, '8-bit port address');
                     bytes.push(value & 0xFF);
                     break;
@@ -514,13 +513,13 @@ class Z80Assembler {
                 case Z80Assembler.OPERAND.MEM16: {
                     // Extract value from inside parentheses, e.g., "(1234)"
                     const addrStr = operandStr.slice(1, -1);
-                    const value = this._evaluateExpression(addrStr, symbols, parsedLine.lineNum);
+                    const value = this._evaluateExpression(addrStr, parsedLine.lineNum);
                     Z80Assembler._requireRange(value, 0, 65535, '16-bit memory address');
                     bytes.push(...this._wordToLittleEndianBytes(value));
                     break;
                 }
                 case Z80Assembler.OPERAND.RELATIVE: {
-                    const targetAddr = this._evaluateExpression(operandStr, symbols, parsedLine.lineNum);
+                    const targetAddr = this._evaluateExpression(operandStr, parsedLine.lineNum);
                     Z80Assembler._requireRange(targetAddr, 0, 65535, 'Relative jump address');
                     // Relative offset is from the address *after* the instruction
                     const distance = targetAddr - (this.currentAddress + instruction.size);
@@ -547,11 +546,11 @@ class Z80Assembler {
      * Evaluates basic arithmetic expressions with parentheses, +, -, *, /.
      * Throws an Error describing the problem when the expression cannot be evaluated.
      * @param {string} expr - The expression to evaluate.
-     * @param {object} symbols - Symbol table for label/equate lookup.
+     * @param {number} lineNum - The line number, for error reporting.
      * @returns {number} The evaluated result.
      */
-    _evaluateExpression(expr, symbols, lineNum) {
-        const parser = new ExpressionParser(expr.trim(), symbols, lineNum, this);
+    _evaluateExpression(expr, lineNum) {
+        const parser = new ExpressionParser(expr.trim(), lineNum, this);
         return parser.parseExpression();
     }
 
@@ -573,7 +572,7 @@ class Z80Assembler {
     _calculateDataSize(parsed) {
         const { mnemonic, operands } = parsed;
         if (mnemonic.toUpperCase() === 'DEFS') {
-            return this._evaluateExpression(operands[0], this.symbols, parsed.lineNum);
+            return this._evaluateExpression(operands[0], parsed.lineNum);
         }
 
         let size = 0;
@@ -596,7 +595,7 @@ class Z80Assembler {
                     bytes.push(assemblerCharset.encodeCharacter(processedStr[i]));
                 }
             } else {
-                const value = this._evaluateExpression(op, this.symbols, parsed.lineNum);
+                const value = this._evaluateExpression(op, parsed.lineNum);
                 bytes.push(Z80Assembler._requireRange(value, -128, 255, 'DB byte') & 0xFF);
             }
         }
@@ -606,7 +605,7 @@ class Z80Assembler {
     _generateDataWords(parsed) {
         const bytes = [];
         for (const op of parsed.operands) {
-            const value = this._evaluateExpression(op, this.symbols, parsed.lineNum);
+            const value = this._evaluateExpression(op, parsed.lineNum);
             Z80Assembler._requireRange(value, -32768, 65535, 'DEFW word');
             bytes.push(...this._wordToLittleEndianBytes(value));
         }
@@ -618,93 +617,67 @@ class Z80Assembler {
      */
     _buildInstructionSet() {
         const { IMM8, IMM16, MEM8, MEM16, RELATIVE } = Z80Assembler.OPERAND;
+        // Regular groups: the opcode encodes an 8-bit operand as its index in this list,
+        // the order the CPU's register field uses.
+        const REGISTER_FIELD = ['B', 'C', 'D', 'E', 'H', 'L', '(HL)', 'A'];
+        const regularDefinitions = [];
+        const define = (m, ops, ...opc) => regularDefinitions.push({ m, ops, opc });
+
+        REGISTER_FIELD.forEach((target, targetField) => {
+            define('INC', [target], 0x04 + targetField * 8);
+            define('DEC', [target], 0x05 + targetField * 8);
+            define('LD', [target, IMM8], 0x06 + targetField * 8);
+            REGISTER_FIELD.forEach((source, sourceField) => {
+                // LD (HL),(HL) does not exist (its opcode is HALT); LD A,A is not supported
+                if (target === source && (target === '(HL)' || target === 'A')) return;
+                define('LD', [target, source], 0x40 + targetField * 8 + sourceField);
+            });
+        });
+
+        const ARITHMETIC_GROUPS = [
+            ['ADD', 0, ['A']], ['SUB', 2, []], ['SBC', 3, ['A']], ['AND', 4, []],
+            ['XOR', 5, []], ['OR', 6, []], ['CP', 7, []],
+        ];
+        for (const [mnemonic, operation, leadingOperands] of ARITHMETIC_GROUPS) {
+            define(mnemonic, [...leadingOperands, IMM8], 0xC6 + operation * 8);
+            REGISTER_FIELD.forEach((source, sourceField) =>
+                define(mnemonic, [...leadingOperands, source], 0x80 + operation * 8 + sourceField));
+        }
+
+        const SHIFT_GROUPS = [
+            ['RLC', 0], ['RRC', 1], ['RL', 2], ['RR', 3], ['SLA', 4], ['SRA', 5], ['SRL', 7],
+        ];
+        for (const [mnemonic, operation] of SHIFT_GROUPS) {
+            REGISTER_FIELD.forEach((target, targetField) =>
+                define(mnemonic, [target], 0xCB, operation * 8 + targetField));
+        }
+
+        const SUPPORTED_SET_RES_BITS = [0, 1, 7];
+        for (const bit of SUPPORTED_SET_RES_BITS) {
+            REGISTER_FIELD.forEach((target, targetField) => {
+                define('RES', [String(bit), target], 0xCB, 0x80 + bit * 8 + targetField);
+                define('SET', [String(bit), target], 0xCB, 0xC0 + bit * 8 + targetField);
+            });
+        }
+
         const definitions = [
-            
+            ...regularDefinitions,
+
             { m: 'NOP', ops: [], opc: [0x00] },
             
             // LD instructions - sorted by opcode
             { m: 'LD', ops: ['BC', IMM16], opc: [0x01] },
             { m: 'LD', ops: ['(BC)', 'A'], opc: [0x02] },
-            { m: 'LD', ops: ['B', IMM8], opc: [0x06] },
             { m: 'LD', ops: ['A', '(BC)'], opc: [0x0A] },
-            { m: 'LD', ops: ['C', IMM8], opc: [0x0E] },
             { m: 'LD', ops: ['DE', IMM16], opc: [0x11] },
             { m: 'LD', ops: ['(DE)', 'A'], opc: [0x12] },
-            { m: 'LD', ops: ['D', IMM8], opc: [0x16] },
             { m: 'LD', ops: ['A', '(DE)'], opc: [0x1A] },
-            { m: 'LD', ops: ['E', IMM8], opc: [0x1E] },
             { m: 'LD', ops: ['HL', IMM16], opc: [0x21] },
             { m: 'LD', ops: [MEM16, 'HL'], opc: [0x22] },
-            { m: 'LD', ops: ['H', IMM8], opc: [0x26] },
             { m: 'LD', ops: ['HL', MEM16], opc: [0x2A] },
-            { m: 'LD', ops: ['L', IMM8], opc: [0x2E] },
             { m: 'LD', ops: ['SP', IMM16], opc: [0x31] },
             { m: 'LD', ops: [MEM16, 'A'], opc: [0x32] },
-            { m: 'LD', ops: ['(HL)', IMM8], opc: [0x36] },
             { m: 'LD', ops: ['A', MEM16], opc: [0x3A] },
-            { m: 'LD', ops: ['A', IMM8], opc: [0x3E] },
-            { m: 'LD', ops: ['B', 'B'], opc: [0x40] },
-            { m: 'LD', ops: ['B', 'C'], opc: [0x41] },
-            { m: 'LD', ops: ['B', 'D'], opc: [0x42] },
-            { m: 'LD', ops: ['B', 'E'], opc: [0x43] },
-            { m: 'LD', ops: ['B', 'H'], opc: [0x44] },
-            { m: 'LD', ops: ['B', 'L'], opc: [0x45] },
-            { m: 'LD', ops: ['B', '(HL)'], opc: [0x46] },
-            { m: 'LD', ops: ['B', 'A'], opc: [0x47] },
-            { m: 'LD', ops: ['C', 'B'], opc: [0x48] },
-            { m: 'LD', ops: ['C', 'C'], opc: [0x49] },
-            { m: 'LD', ops: ['C', 'D'], opc: [0x4A] },
-            { m: 'LD', ops: ['C', 'E'], opc: [0x4B] },
-            { m: 'LD', ops: ['C', 'H'], opc: [0x4C] },
-            { m: 'LD', ops: ['C', 'L'], opc: [0x4D] },
-            { m: 'LD', ops: ['C', '(HL)'], opc: [0x4E] },
-            { m: 'LD', ops: ['C', 'A'], opc: [0x4F] },
-            { m: 'LD', ops: ['D', 'B'], opc: [0x50] },
-            { m: 'LD', ops: ['D', 'C'], opc: [0x51] },
-            { m: 'LD', ops: ['D', 'D'], opc: [0x52] },
-            { m: 'LD', ops: ['D', 'E'], opc: [0x53] },
-            { m: 'LD', ops: ['D', 'H'], opc: [0x54] },
-            { m: 'LD', ops: ['D', 'L'], opc: [0x55] },
-            { m: 'LD', ops: ['D', '(HL)'], opc: [0x56] },
-            { m: 'LD', ops: ['D', 'A'], opc: [0x57] },
-            { m: 'LD', ops: ['E', 'B'], opc: [0x58] },
-            { m: 'LD', ops: ['E', 'C'], opc: [0x59] },
-            { m: 'LD', ops: ['E', 'D'], opc: [0x5A] },
-            { m: 'LD', ops: ['E', 'E'], opc: [0x5B] },
-            { m: 'LD', ops: ['E', 'H'], opc: [0x5C] },
-            { m: 'LD', ops: ['E', 'L'], opc: [0x5D] },
-            { m: 'LD', ops: ['E', '(HL)'], opc: [0x5E] },
-            { m: 'LD', ops: ['E', 'A'], opc: [0x5F] },
-            { m: 'LD', ops: ['H', 'B'], opc: [0x60] },
-            { m: 'LD', ops: ['H', 'C'], opc: [0x61] },
-            { m: 'LD', ops: ['H', 'D'], opc: [0x62] },
-            { m: 'LD', ops: ['H', 'E'], opc: [0x63] },
-            { m: 'LD', ops: ['H', 'H'], opc: [0x64] },
-            { m: 'LD', ops: ['H', 'L'], opc: [0x65] },
-            { m: 'LD', ops: ['H', '(HL)'], opc: [0x66] },
-            { m: 'LD', ops: ['H', 'A'], opc: [0x67] },
-            { m: 'LD', ops: ['L', 'B'], opc: [0x68] },
-            { m: 'LD', ops: ['L', 'C'], opc: [0x69] },
-            { m: 'LD', ops: ['L', 'D'], opc: [0x6A] },
-            { m: 'LD', ops: ['L', 'E'], opc: [0x6B] },
-            { m: 'LD', ops: ['L', 'H'], opc: [0x6C] },
-            { m: 'LD', ops: ['L', 'L'], opc: [0x6D] },
-            { m: 'LD', ops: ['L', '(HL)'], opc: [0x6E] },
-            { m: 'LD', ops: ['L', 'A'], opc: [0x6F] },
-            { m: 'LD', ops: ['(HL)', 'B'], opc: [0x70] },
-            { m: 'LD', ops: ['(HL)', 'C'], opc: [0x71] },
-            { m: 'LD', ops: ['(HL)', 'D'], opc: [0x72] },
-            { m: 'LD', ops: ['(HL)', 'E'], opc: [0x73] },
-            { m: 'LD', ops: ['(HL)', 'H'], opc: [0x74] },
-            { m: 'LD', ops: ['(HL)', 'L'], opc: [0x75] },
-            { m: 'LD', ops: ['(HL)', 'A'], opc: [0x77] },
-            { m: 'LD', ops: ['A', 'B'], opc: [0x78] },
-            { m: 'LD', ops: ['A', 'C'], opc: [0x79] },
-            { m: 'LD', ops: ['A', 'D'], opc: [0x7A] },
-            { m: 'LD', ops: ['A', 'E'], opc: [0x7B] },
-            { m: 'LD', ops: ['A', 'H'], opc: [0x7C] },
-            { m: 'LD', ops: ['A', 'L'], opc: [0x7D] },
-            { m: 'LD', ops: ['A', '(HL)'], opc: [0x7E] },
 
             // Control flow
             { m: 'CALL', ops: [IMM16], opc: [0xCD] },
@@ -739,26 +712,10 @@ class Z80Assembler {
             { m: 'JP', ops: ['(HL)'], opc: [0xE9] },
 
             // Arithmetic
-            { m: 'INC', ops: ['A'], opc: [0x3C] },
-            { m: 'INC', ops: ['B'], opc: [0x04] },
-            { m: 'INC', ops: ['C'], opc: [0x0C] },
-            { m: 'INC', ops: ['D'], opc: [0x14] },
-            { m: 'INC', ops: ['E'], opc: [0x1C] },
-            { m: 'INC', ops: ['H'], opc: [0x24] },
-            { m: 'INC', ops: ['L'], opc: [0x2C] },
             { m: 'INC', ops: ['BC'], opc: [0x03] },
             { m: 'INC', ops: ['DE'], opc: [0x13] },
             { m: 'INC', ops: ['HL'], opc: [0x23] },
             { m: 'INC', ops: ['SP'], opc: [0x33] },
-            { m: 'INC', ops: ['(HL)'], opc: [0x34] },
-            { m: 'DEC', ops: ['A'], opc: [0x3D] },
-            { m: 'DEC', ops: ['B'], opc: [0x05] },
-            { m: 'DEC', ops: ['C'], opc: [0x0D] },
-            { m: 'DEC', ops: ['D'], opc: [0x15] },
-            { m: 'DEC', ops: ['E'], opc: [0x1D] },
-            { m: 'DEC', ops: ['H'], opc: [0x25] },
-            { m: 'DEC', ops: ['L'], opc: [0x2D] },
-            { m: 'DEC', ops: ['(HL)'], opc: [0x35] },
             { m: 'DEC', ops: ['BC'], opc: [0x0B] },
             { m: 'DEC', ops: ['DE'], opc: [0x1B] },
             { m: 'DEC', ops: ['HL'], opc: [0x2B] },
@@ -767,73 +724,8 @@ class Z80Assembler {
             { m: 'ADD', ops: ['HL', 'DE'], opc: [0x19] },
             { m: 'ADD', ops: ['HL', 'HL'], opc: [0x29] },
             { m: 'ADD', ops: ['HL', 'SP'], opc: [0x39] },
-            { m: 'ADD', ops: ['A', 'A'], opc: [0x87] },
-            { m: 'ADD', ops: ['A', 'B'], opc: [0x80] },
-            { m: 'ADD', ops: ['A', 'C'], opc: [0x81] },
-            { m: 'ADD', ops: ['A', 'D'], opc: [0x82] },
-            { m: 'ADD', ops: ['A', 'E'], opc: [0x83] },
-            { m: 'ADD', ops: ['A', 'H'], opc: [0x84] },
-            { m: 'ADD', ops: ['A', 'L'], opc: [0x85] },
-            { m: 'ADD', ops: ['A', IMM8], opc: [0xC6] },
-            { m: 'ADD', ops: ['A', '(HL)'], opc: [0x86] },
             { m: 'ADC', ops: ['A', 'H'], opc: [0x8C] },
             { m: 'ADC', ops: ['A', IMM8], opc: [0xCE] },
-            { m: 'SUB', ops: ['A'], opc: [0x97] },
-            { m: 'SUB', ops: [IMM8], opc: [0xD6] },
-            { m: 'SUB', ops: ['B'], opc: [0x90] },
-            { m: 'SUB', ops: ['C'], opc: [0x91] },
-            { m: 'SUB', ops: ['D'], opc: [0x92] },
-            { m: 'SUB', ops: ['E'], opc: [0x93] },
-            { m: 'SUB', ops: ['H'], opc: [0x94] },
-            { m: 'SUB', ops: ['L'], opc: [0x95] },
-            { m: 'SUB', ops: ['(HL)'], opc: [0x96] },
-            { m: 'SBC', ops: ['A', 'A'], opc: [0x9F] },
-            { m: 'SBC', ops: ['A', 'B'], opc: [0x98] },
-            { m: 'SBC', ops: ['A', 'C'], opc: [0x99] },
-            { m: 'SBC', ops: ['A', 'D'], opc: [0x9A] },
-            { m: 'SBC', ops: ['A', 'E'], opc: [0x9B] },
-            { m: 'SBC', ops: ['A', 'H'], opc: [0x9C] },
-            { m: 'SBC', ops: ['A', 'L'], opc: [0x9D] },
-            { m: 'SBC', ops: ['A', '(HL)'], opc: [0x9E] },
-            { m: 'SBC', ops: ['A', IMM8], opc: [0xDE] },
-            
-            // Logic and comparison
-            { m: 'CP', ops: [IMM8], opc: [0xFE] },
-            { m: 'CP', ops: ['B'], opc: [0xB8] },
-            { m: 'CP', ops: ['C'], opc: [0xB9] },
-            { m: 'CP', ops: ['D'], opc: [0xBA] },
-            { m: 'CP', ops: ['E'], opc: [0xBB] },
-            { m: 'CP', ops: ['H'], opc: [0xBC] },
-            { m: 'CP', ops: ['L'], opc: [0xBD] },
-            { m: 'CP', ops: ['(HL)'], opc: [0xBE] },
-            { m: 'CP', ops: ['A'], opc: [0xBF] },
-            { m: 'OR', ops: ['A'], opc: [0xB7] },
-            { m: 'OR', ops: ['B'], opc: [0xB0] },
-            { m: 'OR', ops: ['C'], opc: [0xB1] },
-            { m: 'OR', ops: ['D'], opc: [0xB2] },
-            { m: 'OR', ops: ['E'], opc: [0xB3] },
-            { m: 'OR', ops: ['H'], opc: [0xB4] },
-            { m: 'OR', ops: ['L'], opc: [0xB5] },
-            { m: 'OR', ops: ['(HL)'], opc: [0xB6] },
-            { m: 'OR', ops: [IMM8], opc: [0xF6] },
-            { m: 'XOR', ops: ['A'], opc: [0xAF] },
-            { m: 'XOR', ops: ['B'], opc: [0xA8] },
-            { m: 'XOR', ops: ['C'], opc: [0xA9] },
-            { m: 'XOR', ops: ['D'], opc: [0xAA] },
-            { m: 'XOR', ops: ['E'], opc: [0xAB] },
-            { m: 'XOR', ops: ['H'], opc: [0xAC] },
-            { m: 'XOR', ops: ['L'], opc: [0xAD] },
-            { m: 'XOR', ops: ['(HL)'], opc: [0xAE] },
-            { m: 'XOR', ops: [IMM8], opc: [0xEE] },
-            { m: 'AND', ops: ['A'], opc: [0xA7] },
-            { m: 'AND', ops: ['B'], opc: [0xA0] },
-            { m: 'AND', ops: ['C'], opc: [0xA1] },
-            { m: 'AND', ops: ['D'], opc: [0xA2] },
-            { m: 'AND', ops: ['E'], opc: [0xA3] },
-            { m: 'AND', ops: ['H'], opc: [0xA4] },
-            { m: 'AND', ops: ['L'], opc: [0xA5] },
-            { m: 'AND', ops: ['(HL)'], opc: [0xA6] },
-            { m: 'AND', ops: [IMM8], opc: [0xE6] },
             { m: 'NEG', ops: [], opc: [0xED, 0x44] },
             
             // Rotate and shift
@@ -866,71 +758,6 @@ class Z80Assembler {
             { m: 'IN', ops: ['A', MEM8], opc: [0xDB] },
             { m: 'OUT', ops: [MEM8, 'A'], opc: [0xD3] },
             
-            // Shift and rotate instructions
-            { m: 'SLA', ops: ['A'], opc: [0xCB, 0x27] },
-            { m: 'SLA', ops: ['B'], opc: [0xCB, 0x20] },
-            { m: 'SLA', ops: ['C'], opc: [0xCB, 0x21] },
-            { m: 'SLA', ops: ['D'], opc: [0xCB, 0x22] },
-            { m: 'SLA', ops: ['E'], opc: [0xCB, 0x23] },
-            { m: 'SLA', ops: ['H'], opc: [0xCB, 0x24] },
-            { m: 'SLA', ops: ['L'], opc: [0xCB, 0x25] },
-            { m: 'SLA', ops: ['(HL)'], opc: [0xCB, 0x26] },
-            
-            { m: 'SRA', ops: ['A'], opc: [0xCB, 0x2F] },
-            { m: 'SRA', ops: ['B'], opc: [0xCB, 0x28] },
-            { m: 'SRA', ops: ['C'], opc: [0xCB, 0x29] },
-            { m: 'SRA', ops: ['D'], opc: [0xCB, 0x2A] },
-            { m: 'SRA', ops: ['E'], opc: [0xCB, 0x2B] },
-            { m: 'SRA', ops: ['H'], opc: [0xCB, 0x2C] },
-            { m: 'SRA', ops: ['L'], opc: [0xCB, 0x2D] },
-            { m: 'SRA', ops: ['(HL)'], opc: [0xCB, 0x2E] },
-            
-            { m: 'SRL', ops: ['A'], opc: [0xCB, 0x3F] },
-            { m: 'SRL', ops: ['B'], opc: [0xCB, 0x38] },
-            { m: 'SRL', ops: ['C'], opc: [0xCB, 0x39] },
-            { m: 'SRL', ops: ['D'], opc: [0xCB, 0x3A] },
-            { m: 'SRL', ops: ['E'], opc: [0xCB, 0x3B] },
-            { m: 'SRL', ops: ['H'], opc: [0xCB, 0x3C] },
-            { m: 'SRL', ops: ['L'], opc: [0xCB, 0x3D] },
-            { m: 'SRL', ops: ['(HL)'], opc: [0xCB, 0x3E] },
-            
-            // Rotate instructions (CB prefix)
-            { m: 'RLC', ops: ['A'], opc: [0xCB, 0x07] },
-            { m: 'RLC', ops: ['B'], opc: [0xCB, 0x00] },
-            { m: 'RLC', ops: ['C'], opc: [0xCB, 0x01] },
-            { m: 'RLC', ops: ['D'], opc: [0xCB, 0x02] },
-            { m: 'RLC', ops: ['E'], opc: [0xCB, 0x03] },
-            { m: 'RLC', ops: ['H'], opc: [0xCB, 0x04] },
-            { m: 'RLC', ops: ['L'], opc: [0xCB, 0x05] },
-            { m: 'RLC', ops: ['(HL)'], opc: [0xCB, 0x06] },
-            
-            { m: 'RRC', ops: ['A'], opc: [0xCB, 0x0F] },
-            { m: 'RRC', ops: ['B'], opc: [0xCB, 0x08] },
-            { m: 'RRC', ops: ['C'], opc: [0xCB, 0x09] },
-            { m: 'RRC', ops: ['D'], opc: [0xCB, 0x0A] },
-            { m: 'RRC', ops: ['E'], opc: [0xCB, 0x0B] },
-            { m: 'RRC', ops: ['H'], opc: [0xCB, 0x0C] },
-            { m: 'RRC', ops: ['L'], opc: [0xCB, 0x0D] },
-            { m: 'RRC', ops: ['(HL)'], opc: [0xCB, 0x0E] },
-            
-            { m: 'RL', ops: ['A'], opc: [0xCB, 0x17] },
-            { m: 'RL', ops: ['B'], opc: [0xCB, 0x10] },
-            { m: 'RL', ops: ['C'], opc: [0xCB, 0x11] },
-            { m: 'RL', ops: ['D'], opc: [0xCB, 0x12] },
-            { m: 'RL', ops: ['E'], opc: [0xCB, 0x13] },
-            { m: 'RL', ops: ['H'], opc: [0xCB, 0x14] },
-            { m: 'RL', ops: ['L'], opc: [0xCB, 0x15] },
-            { m: 'RL', ops: ['(HL)'], opc: [0xCB, 0x16] },
-            
-            { m: 'RR', ops: ['A'], opc: [0xCB, 0x1F] },
-            { m: 'RR', ops: ['B'], opc: [0xCB, 0x18] },
-            { m: 'RR', ops: ['C'], opc: [0xCB, 0x19] },
-            { m: 'RR', ops: ['D'], opc: [0xCB, 0x1A] },
-            { m: 'RR', ops: ['E'], opc: [0xCB, 0x1B] },
-            { m: 'RR', ops: ['H'], opc: [0xCB, 0x1C] },
-            { m: 'RR', ops: ['L'], opc: [0xCB, 0x1D] },
-            { m: 'RR', ops: ['(HL)'], opc: [0xCB, 0x1E] },
-            
             // Bit test instructions  
             { m: 'BIT', ops: ['0', 'A'], opc: [0xCB, 0x47] },
             { m: 'BIT', ops: ['1', 'A'], opc: [0xCB, 0x4F] },
@@ -945,58 +772,6 @@ class Z80Assembler {
             { m: 'BIT', ops: ['7', 'E'], opc: [0xCB, 0x7B] },
             { m: 'BIT', ops: ['7', 'D'], opc: [0xCB, 0x7A] },
             
-            // SET bit instructions
-            { m: 'SET', ops: ['0', 'A'], opc: [0xCB, 0xC7] },
-            { m: 'SET', ops: ['0', 'B'], opc: [0xCB, 0xC0] },
-            { m: 'SET', ops: ['0', 'C'], opc: [0xCB, 0xC1] },
-            { m: 'SET', ops: ['0', 'D'], opc: [0xCB, 0xC2] },
-            { m: 'SET', ops: ['0', 'E'], opc: [0xCB, 0xC3] },
-            { m: 'SET', ops: ['0', 'H'], opc: [0xCB, 0xC4] },
-            { m: 'SET', ops: ['0', 'L'], opc: [0xCB, 0xC5] },
-            { m: 'SET', ops: ['0', '(HL)'], opc: [0xCB, 0xC6] },
-            { m: 'SET', ops: ['1', 'A'], opc: [0xCB, 0xCF] },
-            { m: 'SET', ops: ['1', 'B'], opc: [0xCB, 0xC8] },
-            { m: 'SET', ops: ['1', 'C'], opc: [0xCB, 0xC9] },
-            { m: 'SET', ops: ['1', 'D'], opc: [0xCB, 0xCA] },
-            { m: 'SET', ops: ['1', 'E'], opc: [0xCB, 0xCB] },
-            { m: 'SET', ops: ['1', 'H'], opc: [0xCB, 0xCC] },
-            { m: 'SET', ops: ['1', 'L'], opc: [0xCB, 0xCD] },
-            { m: 'SET', ops: ['1', '(HL)'], opc: [0xCB, 0xCE] },
-            { m: 'SET', ops: ['7', 'A'], opc: [0xCB, 0xFF] },
-            { m: 'SET', ops: ['7', 'B'], opc: [0xCB, 0xF8] },
-            { m: 'SET', ops: ['7', 'C'], opc: [0xCB, 0xF9] },
-            { m: 'SET', ops: ['7', 'D'], opc: [0xCB, 0xFA] },
-            { m: 'SET', ops: ['7', 'E'], opc: [0xCB, 0xFB] },
-            { m: 'SET', ops: ['7', 'H'], opc: [0xCB, 0xFC] },
-            { m: 'SET', ops: ['7', 'L'], opc: [0xCB, 0xFD] },
-            { m: 'SET', ops: ['7', '(HL)'], opc: [0xCB, 0xFE] },
-            
-            // RES bit instructions
-            { m: 'RES', ops: ['0', 'A'], opc: [0xCB, 0x87] },
-            { m: 'RES', ops: ['0', 'B'], opc: [0xCB, 0x80] },
-            { m: 'RES', ops: ['0', 'C'], opc: [0xCB, 0x81] },
-            { m: 'RES', ops: ['0', 'D'], opc: [0xCB, 0x82] },
-            { m: 'RES', ops: ['0', 'E'], opc: [0xCB, 0x83] },
-            { m: 'RES', ops: ['0', 'H'], opc: [0xCB, 0x84] },
-            { m: 'RES', ops: ['0', 'L'], opc: [0xCB, 0x85] },
-            { m: 'RES', ops: ['0', '(HL)'], opc: [0xCB, 0x86] },
-            { m: 'RES', ops: ['1', 'A'], opc: [0xCB, 0x8F] },
-            { m: 'RES', ops: ['1', 'B'], opc: [0xCB, 0x88] },
-            { m: 'RES', ops: ['1', 'C'], opc: [0xCB, 0x89] },
-            { m: 'RES', ops: ['1', 'D'], opc: [0xCB, 0x8A] },
-            { m: 'RES', ops: ['1', 'E'], opc: [0xCB, 0x8B] },
-            { m: 'RES', ops: ['1', 'H'], opc: [0xCB, 0x8C] },
-            { m: 'RES', ops: ['1', 'L'], opc: [0xCB, 0x8D] },
-            { m: 'RES', ops: ['1', '(HL)'], opc: [0xCB, 0x8E] },
-            { m: 'RES', ops: ['7', 'A'], opc: [0xCB, 0xBF] },
-            { m: 'RES', ops: ['7', 'B'], opc: [0xCB, 0xB8] },
-            { m: 'RES', ops: ['7', 'C'], opc: [0xCB, 0xB9] },
-            { m: 'RES', ops: ['7', 'D'], opc: [0xCB, 0xBA] },
-            { m: 'RES', ops: ['7', 'E'], opc: [0xCB, 0xBB] },
-            { m: 'RES', ops: ['7', 'H'], opc: [0xCB, 0xBC] },
-            { m: 'RES', ops: ['7', 'L'], opc: [0xCB, 0xBD] },
-            { m: 'RES', ops: ['7', '(HL)'], opc: [0xCB, 0xBE] },
-
             { m: 'HALT', ops: [], opc: [0x76] },
 
         ];
@@ -1246,9 +1021,9 @@ class Z80Assembler {
  *   FunctionCall := Identifier '(' Expression ')'
  */
 class ExpressionParser {
-    constructor(expr, symbols, lineNum, assembler) {
+    constructor(expr, lineNum, assembler) {
         this.expr = expr;
-        this.symbols = symbols;
+        this.symbols = assembler.symbols;
         this.lineNum = lineNum;
         this.assembler = assembler;
         this.pos = 0;

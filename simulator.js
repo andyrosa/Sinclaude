@@ -1,7 +1,6 @@
 const SCREEN_START = 60000;
 const SCREEN_WIDTH = 32;
 const SCREEN_HEIGHT = 24;
-const MEMORY_SIZE = 65536;
 const FRAME_COUNT_PORT = 0;
 const KEYBOARD_PORT = 1;
 const KEYSTROKE_PORT = 5;
@@ -17,9 +16,7 @@ const BEEP_GAIN = 0.1;
 // Retro graphics fill the cell without depending on a font's bearings or
 // antialiasing. Bits describe top-left, top-right, bottom-left, bottom-right.
 // ZX81 codes 0-7 equal that bit pattern; their inverses supply the other shapes.
-const sinclairPlotMasks = new Map([
-  [0, 0], [1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6], [7, 7],
-]);
+const ZX81_BLOCK_CODE_COUNT = 8;
 // ZX81 codes 8-10: grey, grey lower half, grey upper half.
 const ZX81_GREY_ROWS = new Map([[8, [0, 8]], [9, [4, 8]], [10, [0, 4]]]);
 // Crisp SVG edges snap the monochrome pixels together even when browser zoom
@@ -38,7 +35,8 @@ function plotBlockMarkup(mask) {
   return plotMarkup(2, squares);
 }
 
-const sinclairPlotPatterns = new Map([...sinclairPlotMasks].map(([code, mask]) => [code, plotBlockMarkup(mask)]));
+const sinclairPlotPatterns = new Map(
+  Array.from({ length: ZX81_BLOCK_CODE_COUNT }, (_, code) => [code, plotBlockMarkup(code)]));
 for (const [code, [top, bottom]] of ZX81_GREY_ROWS) {
   const dots = [];
   for (let y = top; y < bottom; y++) {
@@ -56,7 +54,7 @@ class Simulator {
   constructor(options = {}) {
     this.cpu = new Z80CPU();
     this.cpu.InPort = port => this.InPort(port);
-    this.memory = new Uint8Array(MEMORY_SIZE);
+    this.memory = new Uint8Array(Z80Assembler.MEMORY_SIZE);
     this.ioMap = new Uint8Array(256);
     this.resetBeepPorts();
     this.setState(STATE.NOT_READY);
@@ -89,8 +87,6 @@ class Simulator {
     // Beep functionality
     this.audioContext = null;
 
-    // Sinclair byte <-> Unicode char
-    this.initializeCharacterMappings();
     this.initializeKeyMappings();
 
     // Button lifecycle state tracking
@@ -103,7 +99,7 @@ class Simulator {
     this.setupDOM();
     this.setupKeyboard();
     this.setupDisplayUpdates();
-    this.initializeVersionChecking();
+    window.versionChecker?.init();
     this.setupCleanupHandlers();
     this.bootShow();
   }
@@ -172,11 +168,6 @@ class Simulator {
     }
     select.value = "";
     startup.value = this.defaultSampleId;
-  }
-
-  initializeCharacterMappings() {
-    this.sinclairByteToUnicode = ZX81.characters;
-    this.unicodeToSinclairMap = ZX81.codes;
   }
 
   setupDOM() {
@@ -561,7 +552,7 @@ class Simulator {
 
     // Printable text and named controls have separate ZX81 mappings.
     if (label.length === 1) {
-      const code = this.unicodeToSinclairMap.get(label.toUpperCase());
+      const code = ZX81.codes.get(label.toUpperCase());
       if (code !== undefined) return code;
     }
 
@@ -687,14 +678,15 @@ class Simulator {
     this.isBootSequenceRunning = true;
 
     // A tap on the screen cancels the boot sequence
-    this.setScreenPointerHandler(() => {
+    this.screen.addEventListener("pointerdown", () => {
       if (this.isBootSequenceRunning) {
         this.cancelBootSequence();
       }
     });
 
-    // Start the transition chain
-    this.startStage(0);
+    // The first stage blocks the page for about a second (the CPU benchmark), so it waits
+    // for page setup; a shared link that autostarts cancels it before it runs.
+    this.currentStageTimer = this.createTimer(() => this.startStage(0), 0, false);
   }
 
   startStage(stageIndex) {
@@ -741,23 +733,11 @@ class Simulator {
     this.isBootSequenceRunning = false;
     this.clearTimer(this.currentStageTimer);
     this.currentStageTimer = null;
-    this.setScreenPointerHandler(null);
   }
 
   cancelBootSequence() {
     this.finishBootSequence();
     userMessage("Boot sequence cancelled");
-  }
-
-  // The screen has at most one pointer action at a time: cancel boot, then none
-  setScreenPointerHandler(handler) {
-    if (this.screenPointerHandler) {
-      this.screen.removeEventListener("pointerdown", this.screenPointerHandler);
-    }
-    this.screenPointerHandler = handler;
-    if (handler) {
-      this.screen.addEventListener("pointerdown", handler);
-    }
   }
 
   benchmarkCPU() {
@@ -771,7 +751,7 @@ class Simulator {
     const assemble = assembler.assemble(assemblyCode);
 
     if (assemble.success) {
-      const benchMemory = new Uint8Array(MEMORY_SIZE);
+      const benchMemory = new Uint8Array(Z80Assembler.MEMORY_SIZE);
       Z80Assembler.loadOpcodesIntoMemory(
         benchMemory,
         assemble.instructionDetails
@@ -917,7 +897,6 @@ class Simulator {
     const toggleButton = document.getElementById("speedToggle");
     if (toggleButton) {
       toggleButton.textContent = this.getSpeedToggleLabel();
-      toggleButton.title = this.getSpeedToggleTitle();
     }
   }
   
@@ -925,25 +904,6 @@ class Simulator {
     return this.fastMode ? "→ SLOW" : "→ FAST";
   }
 
-  getSpeedToggleTitle() {
-    return "Toggles screen rendering only. On the ZX-81 this gave ~300% speedup; in Sinclaude it has almost no performance effect.";
-  }
-
-  getResetButtonTitle() {
-    return "Resets CPU: sets Program Counter (PC) to the program's load address and resets the Stack Pointer (SP).";
-  }
-
-  getBreakButtonTitle() {
-    return "Pauses execution and switches to single-step mode for debugging.";
-  }
-
-  getStepButtonTitle() {
-    return "Executes a single instruction and shows the result. Use for debugging and learning how assembly works.";
-  }
-
-  getRunButtonTitle() {
-    return "Resumes continuous execution from the current position.";
-  }
   // Timer management methods
   createTimer(callback, interval, isInterval) {
     const onTimeout = () => {
@@ -972,17 +932,6 @@ class Simulator {
     // Clean up version checker timers
     if (window.versionChecker) {
       window.versionChecker.cleanup();
-    }
-  }
-
-  initializeVersionChecking() {
-    // Initialize the global version checker with timer management
-    if (window.versionChecker) {
-      window.versionChecker.init({
-        createTimer: (callback, interval, isInterval) =>
-          this.createTimer(callback, interval, isInterval),
-        clearTimer: (timerId) => this.clearTimer(timerId),
-      });
     }
   }
 
@@ -1490,6 +1439,8 @@ class Simulator {
       existingMessage.remove();
     }
 
+    const resetButton = `<button onclick="sinclaude.resetRequest()" title="Resets CPU: sets Program Counter (PC) to the program's load address and resets the Stack Pointer (SP).">Reset</button>`;
+
     switch (this.state) {
       case STATE.NOT_READY:
         // Add not-ready-message as direct child of execution-controls
@@ -1513,9 +1464,9 @@ class Simulator {
 
       case STATE.FREE_RUNNING:
         container.innerHTML = `
-                    <button onclick="sinclaude.breakRequest()" title="${this.getBreakButtonTitle()}">Break</button>
-                    <button onclick="sinclaude.resetRequest()" title="${this.getResetButtonTitle()}">Reset</button>
-                    <button id="speedToggle" onclick="sinclaude.toggleSpeed()" title="${this.getSpeedToggleTitle()}">${
+                    <button onclick="sinclaude.breakRequest()" title="Pauses execution and switches to single-step mode for debugging.">Break</button>
+                    ${resetButton}
+                    <button id="speedToggle" onclick="sinclaude.toggleSpeed()" title="Toggles screen rendering only. On the ZX-81 this gave ~300% speedup; in Sinclaude it has almost no performance effect.">${
                       this.getSpeedToggleLabel()
                     }</button>
                 `;
@@ -1523,9 +1474,9 @@ class Simulator {
 
       case STATE.STEPPING:
         container.innerHTML = `
-                    <button onclick="sinclaude.stepRequest()" title="${this.getStepButtonTitle()}">Step</button>
-                    <button onclick="sinclaude.resetRequest()" title="${this.getResetButtonTitle()}">Reset</button>
-                    <button onclick="sinclaude.runRequest()" title="${this.getRunButtonTitle()}">Run</button>
+                    <button onclick="sinclaude.stepRequest()" title="Executes a single instruction and shows the result. Use for debugging and learning how assembly works.">Step</button>
+                    ${resetButton}
+                    <button onclick="sinclaude.runRequest()" title="Resumes continuous execution from the current position.">Run</button>
                 `;
         break;
     }
@@ -1544,25 +1495,6 @@ class Simulator {
     this.instructionCount = 0;
     this.mipsInstructionCount = 0;
     this.updateHardwareDisplay();
-    // Clear any animation timers during reset
-    this.clearNonEssentialTimers();
-  }
-
-  // Clear animation timers but keep essential display/run timers
-  clearNonEssentialTimers() {
-    // Keep display interval, run loop and the version check (whose id the
-    // version checker owns), clear animation timers
-    const essentialTimers = new Set([
-      this.displayUpdateInterval,
-      this.runLoopInterval,
-      this.currentStageTimer,
-      window.versionChecker ? window.versionChecker.versionCheckInterval : null,
-    ]);
-    this.activeTimers.forEach((timerId) => {
-      if (!essentialTimers.has(timerId)) {
-        this.clearTimer(timerId);
-      }
-    });
   }
 
   setupCleanupHandlers() {
@@ -1575,13 +1507,7 @@ class Simulator {
       this.cleanupObservers();
     });
 
-    // Also clear on visibility change (tab switching)
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        this.clearNonEssentialTimers();
-      }
-      this.updateAudioState();
-    });
+    document.addEventListener("visibilitychange", () => this.updateAudioState());
 
     // URL autostart can leave audio blocked until a real click, tap, or keypress.
     const unlockAudio = () => {

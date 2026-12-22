@@ -29,6 +29,13 @@ class Z80AssemblerTestClass extends TestFramework {
     return result;
   }
 
+  // Each expectation is [source line index, start address, test name]
+  assertLineAddresses(result, expectations) {
+    for (const [lineIndex, address, testName] of expectations) {
+      this.assert(result.instructionDetails[lineIndex].startAddress === address, testName);
+    }
+  }
+
   assertAssemblySuccess(code, expectedBytes) {
     const result = this.assembler.assemble(code);
     if (result.success) {
@@ -163,8 +170,7 @@ class Z80AssemblerTestClass extends TestFramework {
       LD A, 42
       HALT`;
 
-    const result1 = this.assembler.assemble(simpleProgram);
-    this.assert(result1.success, "Simple program assembles successfully");
+    const result1 = this.assertAssembles(simpleProgram, "Simple program assembles successfully");
     this.assert(
       Array.isArray(result1.instructionDetails),
       "instructionDetails is an array"
@@ -173,22 +179,12 @@ class Z80AssemblerTestClass extends TestFramework {
       result1.instructionDetails.length === 4,
       "instructionDetails has correct length"
     );
-    this.assert(
-      result1.instructionDetails[0].startAddress === 0,
-      "Comment line has address 0"
-    );
-    this.assert(
-      result1.instructionDetails[1].startAddress === 0,
-      "NOP line has address 0"
-    );
-    this.assert(
-      result1.instructionDetails[2].startAddress === 1,
-      "LD A, 42 line has address 1"
-    );
-    this.assert(
-      result1.instructionDetails[3].startAddress === 3,
-      "HALT line has address 3"
-    );
+    this.assertLineAddresses(result1, [
+      [0, 0, "Comment line has address 0"],
+      [1, 0, "NOP line has address 0"],
+      [2, 1, "LD A, 42 line has address 1"],
+      [3, 3, "HALT line has address 3"],
+    ]);
 
     // Test with ORG directive
     const orgProgram =
@@ -197,24 +193,13 @@ class Z80AssemblerTestClass extends TestFramework {
       NOP
       HALT`;
 
-    const result2 = this.assembler.assemble(orgProgram);
-    this.assert(result2.success, "ORG program assembles successfully");
-    this.assert(
-      result2.instructionDetails[0].startAddress === 0,
-      "Header comment before ORG has address 0"
-    );
-    this.assert(
-      result2.instructionDetails[1].startAddress === 32768,
-      "ORG line shows new address"
-    );
-    this.assert(
-      result2.instructionDetails[2].startAddress === 32768,
-      "First instruction after ORG"
-    );
-    this.assert(
-      result2.instructionDetails[3].startAddress === 32769,
-      "Second instruction incremented"
-    );
+    const result2 = this.assertAssembles(orgProgram, "ORG program assembles successfully");
+    this.assertLineAddresses(result2, [
+      [0, 0, "Header comment before ORG has address 0"],
+      [1, 32768, "ORG line shows new address"],
+      [2, 32768, "First instruction after ORG"],
+      [3, 32769, "Second instruction incremented"],
+    ]);
 
     // Test with data directives
     const dataProgram =
@@ -223,24 +208,13 @@ class Z80AssemblerTestClass extends TestFramework {
       DEFW $1234
       HALT`;
 
-    const result3 = this.assembler.assemble(dataProgram);
-    this.assert(result3.success, "Data program assembles successfully");
-    this.assert(
-      result3.instructionDetails[0].startAddress === 0,
-      "NOP at address 0"
-    );
-    this.assert(
-      result3.instructionDetails[1].startAddress === 1,
-      "DB at address 1"
-    );
-    this.assert(
-      result3.instructionDetails[2].startAddress === 3,
-      "DEFW at address 3 (after 2-byte string)"
-    );
-    this.assert(
-      result3.instructionDetails[3].startAddress === 5,
-      "HALT at address 5 (after 2-byte word)"
-    );
+    const result3 = this.assertAssembles(dataProgram, "Data program assembles successfully");
+    this.assertLineAddresses(result3, [
+      [0, 0, "NOP at address 0"],
+      [1, 1, "DB at address 1"],
+      [2, 3, "DEFW at address 3 (after 2-byte string)"],
+      [3, 5, "HALT at address 5 (after 2-byte word)"],
+    ]);
 
     // Test with labels (labels don't generate code but are at current address)
     const labelProgram =
@@ -250,28 +224,14 @@ class Z80AssemblerTestClass extends TestFramework {
         DEC A
         JR NZ, LOOP`;
 
-    const result4 = this.assembler.assemble(labelProgram);
-    this.assert(result4.success, "Label program assembles successfully");
-    this.assert(
-      result4.instructionDetails[0].startAddress === 0,
-      "START label at address 0"
-    );
-    this.assert(
-      result4.instructionDetails[1].startAddress === 0,
-      "LD A, 10 at address 0"
-    );
-    this.assert(
-      result4.instructionDetails[2].startAddress === 2,
-      "LOOP label at address 2"
-    );
-    this.assert(
-      result4.instructionDetails[3].startAddress === 2,
-      "DEC A at address 2"
-    );
-    this.assert(
-      result4.instructionDetails[4].startAddress === 3,
-      "JR NZ, LOOP at address 3"
-    );
+    const result4 = this.assertAssembles(labelProgram, "Label program assembles successfully");
+    this.assertLineAddresses(result4, [
+      [0, 0, "START label at address 0"],
+      [1, 0, "LD A, 10 at address 0"],
+      [2, 2, "LOOP label at address 2"],
+      [3, 2, "DEC A at address 2"],
+      [4, 3, "JR NZ, LOOP at address 3"],
+    ]);
 
     // Test that opcodes are included for instructions that generate code
     this.assert(
@@ -617,27 +577,13 @@ class Z80AssemblerTestClass extends TestFramework {
       DEFW $1234
       HALT`;
 
-    const result5 = this.assembler.assemble(trailingSpacesProgram);
-    this.assert(
-      result5.success,
-      "Trailing spaces program assembles successfully"
-    );
-    this.assert(
-      result5.instructionDetails[0].startAddress === 0,
-      "NOP at address 0"
-    );
-    this.assert(
-      result5.instructionDetails[1].startAddress === 1,
-      "DB 'Ho ' at address 1"
-    );
-    this.assert(
-      result5.instructionDetails[2].startAddress === 4,
-      "DEFW at address 4 (after 3-byte string with space)"
-    );
-    this.assert(
-      result5.instructionDetails[3].startAddress === 6,
-      "HALT at address 6 (after 2-byte word)"
-    );
+    const result5 = this.assertAssembles(trailingSpacesProgram, "Trailing spaces program assembles successfully");
+    this.assertLineAddresses(result5, [
+      [0, 0, "NOP at address 0"],
+      [1, 1, "DB 'Ho ' at address 1"],
+      [2, 4, "DEFW at address 4 (after 3-byte string with space)"],
+      [3, 6, "HALT at address 6 (after 2-byte word)"],
+    ]);
 
     // Test multiple DB strings with trailing spaces
     const multipleSpacesProgram =
@@ -649,39 +595,16 @@ class Z80AssemblerTestClass extends TestFramework {
         LD A, 42
         HALT`;
 
-    const result6 = this.assembler.assemble(multipleSpacesProgram);
-    this.assert(
-      result6.success,
-      "Multiple trailing spaces program assembles successfully"
-    );
-    this.assert(
-      result6.instructionDetails[0].startAddress === 0,
-      "START label at address 0"
-    );
-    this.assert(
-      result6.instructionDetails[1].startAddress === 0,
-      "First DB 'A ' at address 0"
-    );
-    this.assert(
-      result6.instructionDetails[2].startAddress === 2,
-      "Second DB 'BB  ' at address 2 (after 2-byte string)"
-    );
-    this.assert(
-      result6.instructionDetails[3].startAddress === 6,
-      "Third DB 'CCC   ' at address 6 (after 4-byte string)"
-    );
-    this.assert(
-      result6.instructionDetails[4].startAddress === 12,
-      "LOOP label at address 12 (after 6-byte string)"
-    );
-    this.assert(
-      result6.instructionDetails[5].startAddress === 12,
-      "LD A, 42 at address 12"
-    );
-    this.assert(
-      result6.instructionDetails[6].startAddress === 14,
-      "HALT at address 14"
-    );
+    const result6 = this.assertAssembles(multipleSpacesProgram, "Multiple trailing spaces program assembles successfully");
+    this.assertLineAddresses(result6, [
+      [0, 0, "START label at address 0"],
+      [1, 0, "First DB 'A ' at address 0"],
+      [2, 2, "Second DB 'BB  ' at address 2 (after 2-byte string)"],
+      [3, 6, "Third DB 'CCC   ' at address 6 (after 4-byte string)"],
+      [4, 12, "LOOP label at address 12 (after 6-byte string)"],
+      [5, 12, "LD A, 42 at address 12"],
+      [6, 14, "HALT at address 14"],
+    ]);
 
     // Test DB string with only spaces
     const onlySpacesProgram =
@@ -689,23 +612,12 @@ class Z80AssemblerTestClass extends TestFramework {
       DB "   "
       NOP`;
 
-    const result7 = this.assembler.assemble(onlySpacesProgram);
-    this.assert(
-      result7.success,
-      "Only spaces string program assembles successfully"
-    );
-    this.assert(
-      result7.instructionDetails[0].startAddress === 0,
-      "First NOP at address 0"
-    );
-    this.assert(
-      result7.instructionDetails[1].startAddress === 1,
-      "DB '   ' at address 1"
-    );
-    this.assert(
-      result7.instructionDetails[2].startAddress === 4,
-      "Second NOP at address 4 (after 3-space string)"
-    );
+    const result7 = this.assertAssembles(onlySpacesProgram, "Only spaces string program assembles successfully");
+    this.assertLineAddresses(result7, [
+      [0, 0, "First NOP at address 0"],
+      [1, 1, "DB '   ' at address 1"],
+      [2, 4, "Second NOP at address 4 (after 3-space string)"],
+    ]);
 
     // CRITICAL TEST: Verify that we can access bytes at specific addresses
     // This test would have caught the original issue where address 0x337 returned 0
@@ -717,11 +629,7 @@ class Z80AssemblerTestClass extends TestFramework {
         LD (100), A   ; Should be at address 34 (0x22)
         NOP           ; Should be at address 37 (0x25)`;
 
-    const result8 = this.assembler.assemble(addressAccessProgram);
-    this.assert(
-      result8.success,
-      "Address access test program assembles successfully"
-    );
+    const result8 = this.assertAssembles(addressAccessProgram, "Address access test program assembles successfully");
 
     // Test accessing bytes at specific addresses through instruction details
     const getByteAtAddress = (addr) => {
@@ -1502,27 +1410,16 @@ class Z80AssemblerTestClass extends TestFramework {
       LD A, 42
       HALT`;
 
-    const result0 = this.assembler.assemble(noOrgProgram);
-    this.assert(
-      result0.success,
-      "Program with 0 ORG directives assembles successfully"
-    );
+    const result0 = this.assertAssembles(noOrgProgram, "Program with 0 ORG directives assembles successfully");
     this.assert(
       result0.loadAddress === 0,
       "Default load address is 0 when no ORG"
     );
-    this.assert(
-      result0.instructionDetails[1].startAddress === 0,
-      "First instruction starts at address 0"
-    );
-    this.assert(
-      result0.instructionDetails[2].startAddress === 1,
-      "Second instruction at address 1"
-    );
-    this.assert(
-      result0.instructionDetails[3].startAddress === 3,
-      "Third instruction at address 3"
-    );
+    this.assertLineAddresses(result0, [
+      [1, 0, "First instruction starts at address 0"],
+      [2, 1, "Second instruction at address 1"],
+      [3, 3, "Third instruction at address 3"],
+    ]);
 
     // Test 1 ORG directive
     const oneOrgProgram =
@@ -1533,35 +1430,18 @@ class Z80AssemblerTestClass extends TestFramework {
       NOP
       HALT`;
 
-    const result1 = this.assembler.assemble(oneOrgProgram);
-    this.assert(
-      result1.success,
-      "Program with 1 ORG directive assembles successfully"
-    );
+    const result1 = this.assertAssembles(oneOrgProgram, "Program with 1 ORG directive assembles successfully");
     this.assert(
       result1.loadAddress === 0x1000,
       "Load address is 0x1000 with ORG 1000H"
     );
-    this.assert(
-      result1.instructionDetails[1].startAddress === 0x1000,
-      "ORG line at address 0x1000"
-    );
-    this.assert(
-      result1.instructionDetails[2].startAddress === 0x1000,
-      "Label at address 0x1000"
-    );
-    this.assert(
-      result1.instructionDetails[3].startAddress === 0x1000,
-      "First instruction at address 0x1000"
-    );
-    this.assert(
-      result1.instructionDetails[4].startAddress === 0x1002,
-      "Second instruction at address 0x1002"
-    );
-    this.assert(
-      result1.instructionDetails[5].startAddress === 0x1003,
-      "Third instruction at address 0x1003"
-    );
+    this.assertLineAddresses(result1, [
+      [1, 0x1000, "ORG line at address 0x1000"],
+      [2, 0x1000, "Label at address 0x1000"],
+      [3, 0x1000, "First instruction at address 0x1000"],
+      [4, 0x1002, "Second instruction at address 0x1002"],
+      [5, 0x1003, "Third instruction at address 0x1003"],
+    ]);
 
     // Test 2 ORG directives - multiple memory segments
     const twoOrgProgram =
@@ -1579,61 +1459,33 @@ class Z80AssemblerTestClass extends TestFramework {
       ORG 1002H
           JP SUBROUTINE`;
 
-    const result2 = this.assembler.assemble(twoOrgProgram);
-    this.assert(
-      result2.success,
-      "Program with 2 ORG directives assembles successfully"
-    );
+    const result2 = this.assertAssembles(twoOrgProgram, "Program with 2 ORG directives assembles successfully");
     this.assert(
       result2.loadAddress === 0x1000,
       "Load address is first ORG address 0x1000"
     );
 
     // Check first segment (ORG 1000H)
-    this.assert(
-      result2.instructionDetails[1].startAddress === 0x1000,
-      "First ORG at address 0x1000"
-    );
-    this.assert(
-      result2.instructionDetails[2].startAddress === 0x1000,
-      "MAIN label at address 0x1000"
-    );
-    this.assert(
-      result2.instructionDetails[3].startAddress === 0x1000,
-      "LD A, 42H at address 0x1000"
-    );
-    this.assert(
-      result2.instructionDetails[4].startAddress === 0x1002,
-      "NOP at address 0x1002"
-    );
+    this.assertLineAddresses(result2, [
+      [1, 0x1000, "First ORG at address 0x1000"],
+      [2, 0x1000, "MAIN label at address 0x1000"],
+      [3, 0x1000, "LD A, 42H at address 0x1000"],
+      [4, 0x1002, "NOP at address 0x1002"],
+    ]);
 
     // Check second segment (ORG 2000H)
-    this.assert(
-      result2.instructionDetails[6].startAddress === 0x2000,
-      "Second ORG at address 0x2000"
-    );
-    this.assert(
-      result2.instructionDetails[7].startAddress === 0x2000,
-      "SUBROUTINE label at address 0x2000"
-    );
-    this.assert(
-      result2.instructionDetails[8].startAddress === 0x2000,
-      "LD B, 55H at address 0x2000"
-    );
-    this.assert(
-      result2.instructionDetails[9].startAddress === 0x2002,
-      "RET at address 0x2002"
-    );
+    this.assertLineAddresses(result2, [
+      [6, 0x2000, "Second ORG at address 0x2000"],
+      [7, 0x2000, "SUBROUTINE label at address 0x2000"],
+      [8, 0x2000, "LD B, 55H at address 0x2000"],
+      [9, 0x2002, "RET at address 0x2002"],
+    ]);
 
     // Check third segment (ORG 1002H)
-    this.assert(
-      result2.instructionDetails[11].startAddress === 0x1002,
-      "Third ORG at address 0x1002"
-    );
-    this.assert(
-      result2.instructionDetails[12].startAddress === 0x1002,
-      "JP SUBROUTINE at address 0x1002"
-    );
+    this.assertLineAddresses(result2, [
+      [11, 0x1002, "Third ORG at address 0x1002"],
+      [12, 0x1002, "JP SUBROUTINE at address 0x1002"],
+    ]);
 
     // Verify machine code contains bytes for all segments
     const machineCodeBytes = this.getMachineCodeFromInstructions(

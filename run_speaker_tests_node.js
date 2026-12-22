@@ -1,17 +1,12 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
+const { loadSimulatorClass } = require('./node_simulator_harness.js');
 const { decodeBeepDuration, encodeBeepDuration } = require('./constants_and_css_vars.js');
 
 // Exercise the real speaker methods without initializing the simulator UI.
 const timers = [];
-const context = vm.createContext({
-  ZX81: require('./zx81_charset.js'),
-  decodeBeepDuration,
+const Simulator = loadSimulatorClass({
   setTimeout: (callback, ms) => timers.push({ callback, ms }),
 });
-const Simulator = vm.runInContext(
-  fs.readFileSync(require.resolve('./simulator.js'), 'utf8') + '\nSimulator;', context);
 const simulator = Object.create(Simulator.prototype);
 simulator.ioMap = new Uint8Array(256);
 const oscillators = [], gains = [];
@@ -79,10 +74,8 @@ assert.ok(oscillators.every(node => node.stopped));
 // only write the frequency and duration ports.
 simulator.OutPort(4, 0);
 simulator.cpu = { reset() {} };
-simulator.initializeCharacterMappings();
 simulator.initializeKeyMappings();
 simulator.updateHardwareDisplay = () => {};
-simulator.clearNonEssentialTimers = () => {};
 simulator.resetRequest();
 requestBeep();
 close(gains[6].gain.value, 0.1 / 3);

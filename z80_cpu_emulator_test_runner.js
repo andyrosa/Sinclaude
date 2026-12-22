@@ -74,11 +74,18 @@ class Z80CPUEmulatorTestClass extends TestFramework {
     // few differences outside allowedIndexes
     function assertNoUnexpectedChanges(current, initial, allowedIndexes, label, formatIndex, maxShown) {
       const unexpectedChanges = [];
-      for (let index = 0; index < current.length; index++) {
-        if (current[index] !== initial[index] && !allowedIndexes.has(index)) {
-          unexpectedChanges.push(
-            `${formatIndex(index)}: 0x${formatHex2(initial[index])}→0x${formatHex2(current[index])}`
-          );
+      // Comparing 32-bit words first keeps the 64K scan after every test from
+      // dominating the suite, which runs in the page at boot
+      const currentWords = new Uint32Array(current.buffer);
+      const initialWords = new Uint32Array(initial.buffer);
+      for (let wordIndex = 0; wordIndex < currentWords.length; wordIndex++) {
+        if (currentWords[wordIndex] === initialWords[wordIndex]) continue;
+        for (let index = wordIndex * 4; index < wordIndex * 4 + 4; index++) {
+          if (current[index] !== initial[index] && !allowedIndexes.has(index)) {
+            unexpectedChanges.push(
+              `${formatIndex(index)}: 0x${formatHex2(initial[index])}→0x${formatHex2(current[index])}`
+            );
+          }
         }
       }
 

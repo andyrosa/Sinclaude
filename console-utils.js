@@ -20,14 +20,6 @@ function userMessageAboutBug(userMsg, consoleMsg) {
   console.error(`BUG: ${consoleMsg}`);
 }
 
-// Helper to parse string as truthy value
-const TRUTHY_VALUES = new Set(["true", "yes", "y", "1", "on"]);
-
-function isTruthy(value) {
-  if (!value) return false;
-  return TRUTHY_VALUES.has(value.toLowerCase());
-}
-
 // Override only console.log to catch unapproved usage
 const originalConsoleLog = console.log;
 

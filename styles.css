@@ -31,17 +31,18 @@
     --scroll-bar-track-c: silver;
     --scrollbar-thumb-c: gray;
 
-    /* Derived values */
-    --_button-bgc-inverted-grayscale: oklch(from var(--button-bgc) calc(1 - l) 0 0);
-    /* darker yellow for text if button bg is white */
-    --attention-button-text-c: color-mix(in lch, var(--attention-c), var(--_button-bgc-inverted-grayscale) 30%);
-    
     /* Typography */
     --font-mono: 'Courier New', Consolas, 'Liberation Mono', monospace;
 
     /* Button shadows */
     --button-shadow: 0 var(--button-elevation) 0 var(--button-shadow-c);
     --button-shadow-pressed: 0 var(--button-elevation-pressed) 0 var(--button-shadow-c);
+
+    /* Stacking order */
+    --z-menu-dropdown: 100;
+    --z-expanded-element: 1000;
+    --z-restore-message: 1001;
+    --z-maximum: 9999;
 }
 
 
@@ -324,17 +325,6 @@ button:focus-visible {
     word-break: normal;
 }
 
-/* Hide address and opcodes columns when assembly editor is expanded */
-.expanded-element .address-column,
-.expanded-element .opcodes-column {
-    display: none;
-}
-
-/* Adjust assembly column when expanded to take full width */
-.expanded-element .assembly-column {
-    flex: 1;
-}
-
 .expanded-element {
     z-index: var(--z-expanded-element);
 }
@@ -419,9 +409,7 @@ button:focus-visible {
     will-change: contents;
 }
 
-/* Centered cells and edit-mode button share centering */
-.screen-char,
-.game-buttons button.edit-mode {
+.screen-char {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -690,14 +678,6 @@ button:focus-visible {
     color: var(--button-text-c)
 }
 
-/* Animations */
-@keyframes colorAwayFromBgToAttention {
-
-    50% {
-        color: var(--attention-button-text-c);
-    }
-}
-
 /* Hide expand button on wide screens where there's enough space */
 @media (min-width: 769px) {
     .header-item[title="Expand Editor"],
@@ -829,14 +809,6 @@ button:focus-visible {
     }
 }
 
-/* Hover effects only on devices that support true hovering */
-@media (hover: hover) {
-    .not-ready-message:hover {
-        background: var(--attention-c);
-    }
-}
-
-
 .not-ready-message {
     color: var(--button-text-c);
     cursor: pointer;
@@ -845,9 +817,6 @@ button:focus-visible {
     margin: 10px 0 0;
     text-align: center;
     transition: .3s;
-}
-
-.not-ready-message {
     background: var(--attention-c);
     border: 2px solid var(--attention-c);
 }
