@@ -35,11 +35,12 @@
  * operand = register | memory_ref | immediate | relative | string_literal ;
  * 
  * (* Registers and Register Pairs *)
- * register = "A" | "B" | "C" | "D" | "E" | "H" | "L" | "BC" | "DE" | "HL" | "SP" | "AF" | "AF'" ;
+ * register = "A" | "B" | "C" | "D" | "E" | "H" | "L" | "I" | "R" | "BC" | "DE" | "HL" | "SP" | "AF" | "AF'" | "IX" | "IY" ;
  * 
  * (* Memory References - Indirect Addressing *)
- * memory_ref = "(" arithmetic_expression ")" | indirect_register ;
- * indirect_register = "(BC)" | "(DE)" | "(HL)" ;
+ * memory_ref = "(" arithmetic_expression ")" | indirect_register | indexed_ref | "(C)" ;   (* (C) is an I/O port *)
+ * indirect_register = "(BC)" | "(DE)" | "(HL)" | "(SP)" | "(IX)" | "(IY)" ;
+ * indexed_ref = "(" ( "IX" | "IY" ) [ ( "+" | "-" ) arithmetic_expression ] ")" ;
  * 
  * (* Immediate Values *)
  * immediate = arithmetic_expression ;
@@ -140,7 +141,14 @@ class Z80Assembler {
         MEM16: '(nn)',  // 16-bit memory address
 
         // Relative displacement for JR, DJNZ
-        RELATIVE: 'd'
+        RELATIVE: 'd',
+
+        // Memory at an index register plus a signed displacement
+        INDEXED_IX: '(IX+d)',
+        INDEXED_IY: '(IY+d)',
+
+        // RST target, encoded inside the opcode
+        RESTART: 'p'
     };
 
     // Bytes each value-matched ("generic") operand pattern adds to an instruction.
@@ -151,7 +159,14 @@ class Z80Assembler {
         [Z80Assembler.OPERAND.MEM8]: 1,
         [Z80Assembler.OPERAND.IMM16]: 2,
         [Z80Assembler.OPERAND.MEM16]: 2,
+        [Z80Assembler.OPERAND.INDEXED_IX]: 1,
+        [Z80Assembler.OPERAND.INDEXED_IY]: 1,
+        [Z80Assembler.OPERAND.RESTART]: 0,
     };
+
+    // A symbol with one of these names would be shadowed by the register in operands such as
+    // LD A,I, so defining one is an error instead of a silent change of meaning
+    static RESERVED_REGISTER_NAMES = ['I', 'R', 'IX', 'IY'];
 
     static _isGenericOperand(pattern) {
         return Object.prototype.hasOwnProperty.call(Z80Assembler.OPERAND_SIZE, pattern);
@@ -293,6 +308,10 @@ class Z80Assembler {
             }
             // Update the instruction details for this ORG line
             this.instructionDetails[lineIndex].startAddress = this.currentAddress;
+        }
+
+        if (parsed.label && Z80Assembler.RESERVED_REGISTER_NAMES.includes(parsed.label.toUpperCase())) {
+            throw new Error(`'${parsed.label}' is a register name and cannot be a symbol`);
         }
 
         this.parsedLines.push(parsed);
@@ -458,12 +477,17 @@ class Z80Assembler {
                     case Z80Assembler.OPERAND.IMM8:
                     case Z80Assembler.OPERAND.IMM16:
                     case Z80Assembler.OPERAND.RELATIVE:
+                    case Z80Assembler.OPERAND.RESTART:
                         // These patterns match immediate values (not memory references)
                         return this._isImmediateValue(operand);
                     case Z80Assembler.OPERAND.MEM16:
                     case Z80Assembler.OPERAND.MEM8:
                         // These patterns match memory references: (expression)
-                        return this._isMemoryReference(operand);
+                        return this._isMemoryReference(operand) && this._indexedOperandOrNull(operand) === null;
+                    case Z80Assembler.OPERAND.INDEXED_IX:
+                        return this._indexedOperandOrNull(operand)?.register === 'IX';
+                    case Z80Assembler.OPERAND.INDEXED_IY:
+                        return this._indexedOperandOrNull(operand)?.register === 'IY';
                     default:
                         // Exact match for registers or conditions (e.g., 'A', 'BC', 'NZ')
                         return pattern === operand;
@@ -534,12 +558,31 @@ class Z80Assembler {
                     bytes.push(offset & 0xFF); // Two's complement representation
                     break;
                 }
+                case Z80Assembler.OPERAND.INDEXED_IX:
+                case Z80Assembler.OPERAND.INDEXED_IY: {
+                    const { displacement } = this._indexedOperandOrNull(operandStr);
+                    // The displacement text keeps its sign, so it continues an expression that starts at 0
+                    const value = this._evaluateExpression('0' + displacement, parsedLine.lineNum);
+                    Z80Assembler._requireRange(value, -128, 127, 'Index displacement');
+                    bytes.push(value & 0xFF);
+                    break;
+                }
+                case Z80Assembler.OPERAND.RESTART: {
+                    const address = this._evaluateExpression(operandStr, parsedLine.lineNum);
+                    if ((address & 0x38) !== address) {
+                        throw new Error(`RST address must be a multiple of 8 from 0 to 56: ${address}`);
+                    }
+                    bytes[0] |= address;
+                    break;
+                }
                 default:
                     // Literal pattern (like 'A', '(HL)', 'BC') - no bytes needed
                     break;
             }
         });
 
+        // DD CB and FD CB instructions put the operation byte after the displacement
+        bytes.push(...instruction.opcodesAfterOperands);
         return bytes;
     }
 
@@ -618,32 +661,91 @@ class Z80Assembler {
      * Populates the instruction map with Z80 instruction definitions.
      */
     _buildInstructionSet() {
-        const { IMM8, IMM16, MEM8, MEM16, RELATIVE } = Z80Assembler.OPERAND;
+        const { IMM8, IMM16, MEM8, MEM16, RELATIVE, INDEXED_IX, INDEXED_IY, RESTART } = Z80Assembler.OPERAND;
         // Regular groups: the opcode encodes an 8-bit operand as its index in this list,
         // the order the CPU's register field uses.
         const REGISTER_FIELD = ['B', 'C', 'D', 'E', 'H', 'L', '(HL)', 'A'];
         const regularDefinitions = [];
         const define = (m, ops, ...opc) => regularDefinitions.push({ m, ops, opc });
 
+        // Every group with an (HL) operand also takes (IX+d) and (IY+d), with a prefix byte
+        const INDEXES = [
+            { register: 'IX', indexed: INDEXED_IX, prefix: 0xDD },
+            { register: 'IY', indexed: INDEXED_IY, prefix: 0xFD },
+        ];
+        const defineIndexed = (m, buildOperands, ...opc) => {
+            for (const { indexed, prefix } of INDEXES) define(m, buildOperands(indexed), prefix, ...opc);
+        };
+        const defineIndexedBit = (m, buildOperands, operationByte) => {
+            for (const { indexed, prefix } of INDEXES) {
+                regularDefinitions.push({ m, ops: buildOperands(indexed), opc: [prefix, 0xCB], after: [operationByte] });
+            }
+        };
+        const HL_FIELD = REGISTER_FIELD.indexOf('(HL)');
+        const PAIR_FIELD = ['BC', 'DE', 'HL', 'SP'];
+        const CONDITION_FIELD = ['NZ', 'Z', 'NC', 'C', 'PO', 'PE', 'P', 'M'];
+
         REGISTER_FIELD.forEach((target, targetField) => {
             define('INC', [target], 0x04 + targetField * 8);
             define('DEC', [target], 0x05 + targetField * 8);
             define('LD', [target, IMM8], 0x06 + targetField * 8);
             REGISTER_FIELD.forEach((source, sourceField) => {
-                // LD (HL),(HL) does not exist (its opcode is HALT); LD A,A is not supported
-                if (target === source && (target === '(HL)' || target === 'A')) return;
+                if (target === '(HL)' && source === '(HL)') return; // its opcode is HALT
                 define('LD', [target, source], 0x40 + targetField * 8 + sourceField);
             });
+            if (target !== '(HL)') {
+                defineIndexed('LD', indexed => [target, indexed], 0x40 + targetField * 8 + HL_FIELD);
+                defineIndexed('LD', indexed => [indexed, target], 0x40 + HL_FIELD * 8 + targetField);
+                define('IN', [target, '(C)'], 0xED, 0x40 + targetField * 8);
+                define('OUT', ['(C)', target], 0xED, 0x41 + targetField * 8);
+            }
+        });
+        defineIndexed('INC', indexed => [indexed], 0x04 + HL_FIELD * 8);
+        defineIndexed('DEC', indexed => [indexed], 0x05 + HL_FIELD * 8);
+        defineIndexed('LD', indexed => [indexed, IMM8], 0x06 + HL_FIELD * 8);
+
+        PAIR_FIELD.forEach((pair, pairField) => {
+            define('LD', [pair, IMM16], 0x01 + pairField * 16);
+            define('ADD', ['HL', pair], 0x09 + pairField * 16);
+            define('INC', [pair], 0x03 + pairField * 16);
+            define('DEC', [pair], 0x0B + pairField * 16);
+            define('SBC', ['HL', pair], 0xED, 0x42 + pairField * 16);
+            define('ADC', ['HL', pair], 0xED, 0x4A + pairField * 16);
+            if (pair !== 'HL') { // HL has shorter forms without a prefix
+                define('LD', [MEM16, pair], 0xED, 0x43 + pairField * 16);
+                define('LD', [pair, MEM16], 0xED, 0x4B + pairField * 16);
+            }
+        });
+        for (const { register, prefix } of INDEXES) {
+            ['BC', 'DE', register, 'SP'].forEach((pair, pairField) =>
+                define('ADD', [register, pair], prefix, 0x09 + pairField * 16));
+            define('LD', [register, IMM16], prefix, 0x21);
+            define('LD', [MEM16, register], prefix, 0x22);
+            define('LD', [register, MEM16], prefix, 0x2A);
+            define('INC', [register], prefix, 0x23);
+            define('DEC', [register], prefix, 0x2B);
+            define('POP', [register], prefix, 0xE1);
+            define('EX', ['(SP)', register], prefix, 0xE3);
+            define('PUSH', [register], prefix, 0xE5);
+            define('JP', [`(${register})`], prefix, 0xE9);
+            define('LD', ['SP', register], prefix, 0xF9);
+        }
+
+        CONDITION_FIELD.forEach((condition, conditionField) => {
+            define('RET', [condition], 0xC0 + conditionField * 8);
+            define('JP', [condition, IMM16], 0xC2 + conditionField * 8);
+            define('CALL', [condition, IMM16], 0xC4 + conditionField * 8);
         });
 
         const ARITHMETIC_GROUPS = [
-            ['ADD', 0, ['A']], ['SUB', 2, []], ['SBC', 3, ['A']], ['AND', 4, []],
+            ['ADD', 0, ['A']], ['ADC', 1, ['A']], ['SUB', 2, []], ['SBC', 3, ['A']], ['AND', 4, []],
             ['XOR', 5, []], ['OR', 6, []], ['CP', 7, []],
         ];
         for (const [mnemonic, operation, leadingOperands] of ARITHMETIC_GROUPS) {
             define(mnemonic, [...leadingOperands, IMM8], 0xC6 + operation * 8);
             REGISTER_FIELD.forEach((source, sourceField) =>
                 define(mnemonic, [...leadingOperands, source], 0x80 + operation * 8 + sourceField));
+            defineIndexed(mnemonic, indexed => [...leadingOperands, indexed], 0x80 + operation * 8 + HL_FIELD);
         }
 
         const SHIFT_GROUPS = [
@@ -652,14 +754,16 @@ class Z80Assembler {
         for (const [mnemonic, operation] of SHIFT_GROUPS) {
             REGISTER_FIELD.forEach((target, targetField) =>
                 define(mnemonic, [target], 0xCB, operation * 8 + targetField));
+            defineIndexedBit(mnemonic, indexed => [indexed], operation * 8 + HL_FIELD);
         }
 
-        const SUPPORTED_SET_RES_BITS = [0, 1, 7];
-        for (const bit of SUPPORTED_SET_RES_BITS) {
-            REGISTER_FIELD.forEach((target, targetField) => {
-                define('RES', [String(bit), target], 0xCB, 0x80 + bit * 8 + targetField);
-                define('SET', [String(bit), target], 0xCB, 0xC0 + bit * 8 + targetField);
-            });
+        const BIT_GROUPS = [['BIT', 0x40], ['RES', 0x80], ['SET', 0xC0]];
+        for (const [mnemonic, base] of BIT_GROUPS) {
+            for (let bit = 0; bit < 8; bit++) {
+                REGISTER_FIELD.forEach((target, targetField) =>
+                    define(mnemonic, [String(bit), target], 0xCB, base + bit * 8 + targetField));
+                defineIndexedBit(mnemonic, indexed => [String(bit), indexed], base + bit * 8 + HL_FIELD);
+            }
         }
 
         const definitions = [
@@ -668,30 +772,23 @@ class Z80Assembler {
             { m: 'NOP', ops: [], opc: [0x00] },
             
             // LD instructions - sorted by opcode
-            { m: 'LD', ops: ['BC', IMM16], opc: [0x01] },
             { m: 'LD', ops: ['(BC)', 'A'], opc: [0x02] },
             { m: 'LD', ops: ['A', '(BC)'], opc: [0x0A] },
-            { m: 'LD', ops: ['DE', IMM16], opc: [0x11] },
             { m: 'LD', ops: ['(DE)', 'A'], opc: [0x12] },
             { m: 'LD', ops: ['A', '(DE)'], opc: [0x1A] },
-            { m: 'LD', ops: ['HL', IMM16], opc: [0x21] },
             { m: 'LD', ops: [MEM16, 'HL'], opc: [0x22] },
             { m: 'LD', ops: ['HL', MEM16], opc: [0x2A] },
-            { m: 'LD', ops: ['SP', IMM16], opc: [0x31] },
             { m: 'LD', ops: [MEM16, 'A'], opc: [0x32] },
             { m: 'LD', ops: ['A', MEM16], opc: [0x3A] },
+            { m: 'LD', ops: ['SP', 'HL'], opc: [0xF9] },
+            { m: 'LD', ops: ['I', 'A'], opc: [0xED, 0x47] },
+            { m: 'LD', ops: ['R', 'A'], opc: [0xED, 0x4F] },
+            { m: 'LD', ops: ['A', 'I'], opc: [0xED, 0x57] },
+            { m: 'LD', ops: ['A', 'R'], opc: [0xED, 0x5F] },
 
             // Control flow
             { m: 'CALL', ops: [IMM16], opc: [0xCD] },
-            { m: 'CALL', ops: ['Z', IMM16], opc: [0xCC] },
-            { m: 'CALL', ops: ['NZ', IMM16], opc: [0xC4] },
-            { m: 'CALL', ops: ['C', IMM16], opc: [0xDC] },
-            { m: 'CALL', ops: ['NC', IMM16], opc: [0xD4] },
             { m: 'RET', ops: [], opc: [0xC9] },
-            { m: 'RET', ops: ['NZ'], opc: [0xC0] },
-            { m: 'RET', ops: ['Z'], opc: [0xC8] },
-            { m: 'RET', ops: ['NC'], opc: [0xD0] },
-            { m: 'RET', ops: ['C'], opc: [0xD8] },
 
             { m: 'DJNZ', ops: [RELATIVE], opc: [0x10] },
             { m: 'JR', ops: [RELATIVE], opc: [0x18] },
@@ -700,6 +797,17 @@ class Z80Assembler {
             { m: 'JR', ops: ['NC', RELATIVE], opc: [0x30] },
             { m: 'JR', ops: ['C', RELATIVE], opc: [0x38] },
 
+            { m: 'RST', ops: [RESTART], opc: [0xC7] },
+            { m: 'RETN', ops: [], opc: [0xED, 0x45] },
+            { m: 'RETI', ops: [], opc: [0xED, 0x4D] },
+
+            // Interrupt control
+            { m: 'DI', ops: [], opc: [0xF3] },
+            { m: 'EI', ops: [], opc: [0xFB] },
+            { m: 'IM', ops: ['0'], opc: [0xED, 0x46] },
+            { m: 'IM', ops: ['1'], opc: [0xED, 0x56] },
+            { m: 'IM', ops: ['2'], opc: [0xED, 0x5E] },
+
             // Exchange instructions
             { m: 'EX', ops: ['AF', "AF'"], opc: [0x08] },
             { m: 'EX', ops: ['DE', 'HL'], opc: [0xEB] },
@@ -707,34 +815,19 @@ class Z80Assembler {
             
             // Jumps
             { m: 'JP', ops: [IMM16], opc: [0xC3] },
-            { m: 'JP', ops: ['Z', IMM16], opc: [0xCA] },
-            { m: 'JP', ops: ['NZ', IMM16], opc: [0xC2] },
-            { m: 'JP', ops: ['C', IMM16], opc: [0xDA] },
-            { m: 'JP', ops: ['NC', IMM16], opc: [0xD2] },
             { m: 'JP', ops: ['(HL)'], opc: [0xE9] },
 
             // Arithmetic
-            { m: 'INC', ops: ['BC'], opc: [0x03] },
-            { m: 'INC', ops: ['DE'], opc: [0x13] },
-            { m: 'INC', ops: ['HL'], opc: [0x23] },
-            { m: 'INC', ops: ['SP'], opc: [0x33] },
-            { m: 'DEC', ops: ['BC'], opc: [0x0B] },
-            { m: 'DEC', ops: ['DE'], opc: [0x1B] },
-            { m: 'DEC', ops: ['HL'], opc: [0x2B] },
-            { m: 'DEC', ops: ['SP'], opc: [0x3B] },
-            { m: 'ADD', ops: ['HL', 'BC'], opc: [0x09] },
-            { m: 'ADD', ops: ['HL', 'DE'], opc: [0x19] },
-            { m: 'ADD', ops: ['HL', 'HL'], opc: [0x29] },
-            { m: 'ADD', ops: ['HL', 'SP'], opc: [0x39] },
-            { m: 'ADC', ops: ['A', 'H'], opc: [0x8C] },
-            { m: 'ADC', ops: ['A', IMM8], opc: [0xCE] },
             { m: 'NEG', ops: [], opc: [0xED, 0x44] },
+            { m: 'DAA', ops: [], opc: [0x27] },
             
             // Rotate and shift
             { m: 'RLCA', ops: [], opc: [0x07] },
             { m: 'RLA', ops: [], opc: [0x17] },
             { m: 'RRCA', ops: [], opc: [0x0F] },
             { m: 'RRA', ops: [], opc: [0x1F] },
+            { m: 'RRD', ops: [], opc: [0xED, 0x67] },
+            { m: 'RLD', ops: [], opc: [0xED, 0x6F] },
             
             // Flag operations
             { m: 'SCF', ops: [], opc: [0x37] },
@@ -742,8 +835,22 @@ class Z80Assembler {
             { m: 'CPL', ops: [], opc: [0x2F] },
 
             // Block operations
+            { m: 'LDI', ops: [], opc: [0xED, 0xA0] },
+            { m: 'CPI', ops: [], opc: [0xED, 0xA1] },
+            { m: 'INI', ops: [], opc: [0xED, 0xA2] },
+            { m: 'OUTI', ops: [], opc: [0xED, 0xA3] },
+            { m: 'LDD', ops: [], opc: [0xED, 0xA8] },
+            { m: 'CPD', ops: [], opc: [0xED, 0xA9] },
+            { m: 'IND', ops: [], opc: [0xED, 0xAA] },
+            { m: 'OUTD', ops: [], opc: [0xED, 0xAB] },
             { m: 'LDIR', ops: [], opc: [0xED, 0xB0] },
             { m: 'CPIR', ops: [], opc: [0xED, 0xB1] },
+            { m: 'INIR', ops: [], opc: [0xED, 0xB2] },
+            { m: 'OTIR', ops: [], opc: [0xED, 0xB3] },
+            { m: 'LDDR', ops: [], opc: [0xED, 0xB8] },
+            { m: 'CPDR', ops: [], opc: [0xED, 0xB9] },
+            { m: 'INDR', ops: [], opc: [0xED, 0xBA] },
+            { m: 'OTDR', ops: [], opc: [0xED, 0xBB] },
             { m: 'EXX', ops: [], opc: [0xD9] },
 
             // Stack operations
@@ -759,20 +866,6 @@ class Z80Assembler {
             // I/O operations
             { m: 'IN', ops: ['A', MEM8], opc: [0xDB] },
             { m: 'OUT', ops: [MEM8, 'A'], opc: [0xD3] },
-            
-            // Bit test instructions  
-            { m: 'BIT', ops: ['0', 'A'], opc: [0xCB, 0x47] },
-            { m: 'BIT', ops: ['1', 'A'], opc: [0xCB, 0x4F] },
-            { m: 'BIT', ops: ['2', 'A'], opc: [0xCB, 0x57] },
-            { m: 'BIT', ops: ['3', 'A'], opc: [0xCB, 0x5F] },
-            { m: 'BIT', ops: ['4', 'A'], opc: [0xCB, 0x67] },
-            { m: 'BIT', ops: ['5', 'A'], opc: [0xCB, 0x6F] },
-            { m: 'BIT', ops: ['6', 'A'], opc: [0xCB, 0x77] },
-            { m: 'BIT', ops: ['7', 'A'], opc: [0xCB, 0x7F] },
-            { m: 'BIT', ops: ['7', 'B'], opc: [0xCB, 0x78] },
-            { m: 'BIT', ops: ['7', '(HL)'], opc: [0xCB, 0x7E] },
-            { m: 'BIT', ops: ['7', 'E'], opc: [0xCB, 0x7B] },
-            { m: 'BIT', ops: ['7', 'D'], opc: [0xCB, 0x7A] },
             
             { m: 'HALT', ops: [], opc: [0x76] },
 
@@ -793,7 +886,8 @@ class Z80Assembler {
                 mnemonicOperands.add(mnemonicOperand);
             }
             
-            const opcodeSeq = def.opc.join(','); // Complete opcode sequence
+            const opcodesAfterOperands = def.after ?? [];
+            const opcodeSeq = [...def.opc, ...opcodesAfterOperands].join(','); // Complete opcode sequence
             if (opcodes.has(opcodeSeq)) {
                 duplicateOpcodes.push(def.opc.map(x => '0x' + formatHex2(x)).join(','));
             } else {
@@ -811,7 +905,8 @@ class Z80Assembler {
             this.instructionMap.get(mnemonic).push({
                 operands: def.ops,
                 opcodes: def.opc,
-                size: def.opc.length + operandBytes
+                opcodesAfterOperands,
+                size: def.opc.length + opcodesAfterOperands.length + operandBytes
             });
         });
 
@@ -826,6 +921,9 @@ class Z80Assembler {
                 return 0;
             });
         }
+
+        // The one RST definition produces eight opcodes
+        for (let address = 0; address <= 0x38; address += 8) opcodes.add(String(0xC7 | address));
 
         const missingSingleBytes = [];
         for (let i = 0; i < 256; i++) {
@@ -916,6 +1014,17 @@ class Z80Assembler {
         }
 
         return depth === 0;
+    }
+
+    /**
+     * Splits (IX+5), (IY-OFFSET) or (IX) into its register and signed displacement text.
+     * @param {string} operand - The operand to analyze
+     * @returns {{register: string, displacement: string}|null} null for any other operand
+     */
+    _indexedOperandOrNull(operand) {
+        const match = /^\(\s*(IX|IY)\s*([+-].*)?\)$/i.exec(operand);
+        if (match === null || !this._isMemoryReference(operand)) return null;
+        return { register: match[1].toUpperCase(), displacement: match[2] ?? '' };
     }
 
     /**

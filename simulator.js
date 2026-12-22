@@ -181,8 +181,12 @@ class Simulator {
     this.regBCDisplay = document.getElementById("regBC");
     this.regDEDisplay = document.getElementById("regDE");
     this.regHLDisplay = document.getElementById("regHL");
-    this.flagCDisplay = document.getElementById("flagC");
-    this.flagZDisplay = document.getElementById("flagZ");
+    this.regIXDisplay = document.getElementById("regIX");
+    this.regIYDisplay = document.getElementById("regIY");
+    this.regIDisplay = document.getElementById("regI");
+    this.regRDisplay = document.getElementById("regR");
+    this.flagDisplays = ["S", "Z", "H", "PV", "N", "C"].map(
+      (flag) => ({ flag, element: document.getElementById("flag" + flag) }));
     this.currentInstructionDisplay =
       document.getElementById("currentInstruction");
     this.refreshRateDisplay = document.getElementById("refreshRate");
@@ -1104,8 +1108,13 @@ class Simulator {
     this.setText(this.regBCDisplay, formatHex2(regs.B) + formatHex2(regs.C));
     this.setText(this.regDEDisplay, formatHex2(regs.D) + formatHex2(regs.E));
     this.setText(this.regHLDisplay, formatHex2(regs.H) + formatHex2(regs.L));
-    this.setText(this.flagCDisplay, regs.F.C ? "1" : "0");
-    this.setText(this.flagZDisplay, regs.F.Z ? "1" : "0");
+    this.setText(this.regIXDisplay, formatHex4(regs.IX));
+    this.setText(this.regIYDisplay, formatHex4(regs.IY));
+    this.setText(this.regIDisplay, formatHex2(regs.I));
+    this.setText(this.regRDisplay, formatHex2(regs.R));
+    for (const { flag, element } of this.flagDisplays) {
+      this.setText(element, regs.F[flag] ? "1" : "0");
+    }
 
     // Show 4 bytes at PC as hex
     const bytes = [];
@@ -1543,8 +1552,12 @@ class Simulator {
     const result = assembler.assemble(this.getAssemblyCode());
     if (!result.success) return false;
 
-    return assembler.parsedLines.some(({ mnemonic, lineNum }) => {
-      if (mnemonic?.toUpperCase() !== "OUT") return false;
+    return assembler.parsedLines.some(({ mnemonic, operands, lineNum }) => {
+      const upperMnemonic = mnemonic?.toUpperCase();
+      // These take the port from register C, unknown until they run, so they count as sound
+      if (["OUTI", "OUTD", "OTIR", "OTDR"].includes(upperMnemonic)) return true;
+      if (upperMnemonic !== "OUT") return false;
+      if (operands[0].toUpperCase() === "(C)") return true;
       // Assembled operands resolve EQU names, expressions and numeric bases;
       // inspecting instruction lines excludes comments and data bytes.
       const port = result.instructionDetails[lineNum - 1].opcodes[1];

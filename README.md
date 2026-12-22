@@ -108,13 +108,8 @@ Selecting a bundled sample creates a short `sample` link. Assembling edited or c
 ### Assembler features
 
 - Two-pass assembly process
-- Z80 instructions supported include most variants of:
-  - Load instructions (LD)
-  - Arithmetic operations (ADD, SUB, INC, DEC)
-  - Control flow (CALL, RET, JP, JR, DJNZ)
-  - Logic operations (AND, OR, XOR, CP)
-  - Stack operations (PUSH, POP)
-  - Block operations (LDIR, CPIR) and alternate-register exchange (EXX)
+- All documented Z80 instructions, including the IX and IY forms such as `LD A,(IX+5)`, block operations, bit operations, and decimal adjust (DAA)
+- `I`, `R`, `IX`, and `IY` are register names, so a label or `EQU` constant cannot use them
 - Assembler directives (ORG, EQU, DB, DEFW, DEFS, END)
 - Label support with arithmetic expressions
 - Multiple number formats (decimal, hex, binary)
@@ -227,10 +222,9 @@ test("CCF", "carry=flip");
 
 ## Current Limitations
 
-- Only the C and Z flags are implemented
-- Registers IX, IY and R not implemented
-- Many IN/OUT/CP/Rotate instructions not implemented
-- No interrupts (IM/EI/DI/RST, hardware NMI even though it would be fun and useful)
+- Undocumented instructions are mostly missing: the assembler accepts none, and the CPU stops with an error on SLL. Bits 3 and 5 of the flag register always read as 0.
+- Nothing raises interrupts, neither maskable nor NMI, even though it would be fun and useful. EI, DI, IM, RETI, and RETN only update the interrupt state that `LD A,I` and `LD A,R` report.
+- HALT stops the program and switches to single-step mode
 - No ROM emulation.
 - "Fast" mode is only slightly faster than normal mode. That's good and bad
 - Emulation can occupy most of the browser's main thread.

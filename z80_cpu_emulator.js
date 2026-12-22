@@ -1,7 +1,8 @@
 // Z80 CPU Emulator
 // Browser provides memory, all registers, and step count. Emulator executes instructions
 //
-// The instruction set is defined by the decoders in executeInstruction and executeCBInstruction;
+// The instruction set is defined by the decoders in executeInstruction, executeCBInstruction,
+// executeExtendedInstruction and executeIndexInstruction;
 // the assembler's definitions table (z80_assembler.js) lists what can be assembled.
 
 // The 8-bit registers live in a Uint8Array laid out in the order the opcode register
@@ -16,10 +17,27 @@ const REG_H = 4;
 const REG_L = 5;
 const REGISTER_FIELD_HL_INDIRECT = 6;
 const REG_A = 7;
-const REGISTER_FILE_SIZE = 8;
+// The index registers follow, high byte first
+const REG_IXH = 8;
+const REG_IYH = 10;
+const REGISTER_FILE_SIZE = 12;
 
-// CB-prefixed rotate/shift operation numbers (bits 3-5 of the second opcode byte)
-const CB_SHIFT_SLL = 6; // Undocumented on the real chip and not implemented here
+// CB-prefixed rotate/shift operation number (bits 3-5 of the second opcode byte)
+const CB_SHIFT_SLL = 6;
+
+// Flag register (F) bits. Bits 3 and 5 have no documented meaning and read as 0 here.
+const FLAG_S = 0x80;  // sign: bit 7 of the result
+const FLAG_Z = 0x40;  // zero
+const FLAG_H = 0x10;  // half-carry: carry out of bit 3, used by DAA
+const FLAG_PV = 0x04; // parity (even) after logic operations, signed overflow after arithmetic
+const FLAG_N = 0x02;  // the last operation was a subtraction, used by DAA
+const FLAG_C = 0x01;  // carry
+
+const EVEN_PARITY = Array.from({ length: 256 }, (_, value) => {
+    let even = true;
+    for (let bits = value; bits !== 0; bits &= bits - 1) even = !even;
+    return even;
+});
 
 // Reading the clock costs about as much as dozens of emulated instructions, so a deadline
 // is checked once per this many instructions (a power of two, tested with a bit mask) ...
@@ -36,19 +54,22 @@ class Z80CPU {
     }
 
     // Reset CPU to initial state
-    // NOTE: only the Z (zero) and C (carry) flags are implemented.
-    // The real Z80 also has S (sign), H (half-carry), P/V (parity/overflow),
-    // and N (subtract) flags. Programs relying on those flags will not work correctly.
     reset() {
         this.regs.fill(0);
         this.shadowRegs.fill(0);
         this.PC = 0;
         this.SP = 0xFFFF;
-        this.flagZ = false;
-        this.flagC = false;
+        this.flagByte = 0;
         this.shadowA = 0;
-        this.shadowFlagZ = false;
-        this.shadowFlagC = false;
+        this.shadowF = 0;
+        // No device raises interrupts, so the interrupt state is only stored and read back
+        this.interruptVector = 0;
+        this.interruptMode = 0;
+        this.interruptsEnabled = false;      // IFF1
+        this.savedInterruptsEnabled = false; // IFF2
+        // R: opcode fetches advance the low 7 bits; bit 7 changes only through LD R,A
+        this.refreshCounter = 0;
+        this.refreshBit7 = 0;
         this.halted = false;
         this.blockBytesSinceClockRead = 0;
     }
@@ -58,8 +79,9 @@ class Z80CPU {
         return {
             A: this.regs[REG_A], B: this.regs[REG_B], C: this.regs[REG_C], D: this.regs[REG_D],
             E: this.regs[REG_E], H: this.regs[REG_H], L: this.regs[REG_L],
-            PC: this.PC, SP: this.SP,
-            F: { Z: this.flagZ, C: this.flagC }
+            PC: this.PC, SP: this.SP, IX: this.getPair(REG_IXH), IY: this.getPair(REG_IYH),
+            I: this.interruptVector, R: this.refreshRegister,
+            F: Z80CPU.decodeFlags(this.flagByte)
         };
     }
 
@@ -69,8 +91,39 @@ class Z80CPU {
             D: this.shadowRegs[REG_D], E: this.shadowRegs[REG_E],
             H: this.shadowRegs[REG_H], L: this.shadowRegs[REG_L],
             A: this.shadowA,
-            F: { Z: this.shadowFlagZ, C: this.shadowFlagC }
+            F: Z80CPU.decodeFlags(this.shadowF)
         };
+    }
+
+    static decodeFlags(flagByte) {
+        return {
+            S: (flagByte & FLAG_S) !== 0, Z: (flagByte & FLAG_Z) !== 0, H: (flagByte & FLAG_H) !== 0,
+            PV: (flagByte & FLAG_PV) !== 0, N: (flagByte & FLAG_N) !== 0, C: (flagByte & FLAG_C) !== 0
+        };
+    }
+
+    // The F register, assembled from the separately stored flags
+    get flagByte() {
+        return (this.flagS ? FLAG_S : 0) | (this.flagZ ? FLAG_Z : 0) | (this.flagH ? FLAG_H : 0)
+            | (this.flagPV ? FLAG_PV : 0) | (this.flagN ? FLAG_N : 0) | (this.flagC ? FLAG_C : 0);
+    }
+
+    set flagByte(value) {
+        this.flagS = (value & FLAG_S) !== 0;
+        this.flagZ = (value & FLAG_Z) !== 0;
+        this.flagH = (value & FLAG_H) !== 0;
+        this.flagPV = (value & FLAG_PV) !== 0;
+        this.flagN = (value & FLAG_N) !== 0;
+        this.flagC = (value & FLAG_C) !== 0;
+    }
+
+    get refreshRegister() {
+        return this.refreshBit7 | this.refreshCounter;
+    }
+
+    // Each opcode byte fetched, prefixes included, advances R
+    advanceRefresh(fetches) {
+        this.refreshCounter = (this.refreshCounter + fetches) & 0x7F;
     }
 
     setFlags(zero, carry) {
@@ -203,35 +256,116 @@ class Z80CPU {
         return this.flagC ? 1 : 0;
     }
 
-    // CP: subtract without storing, flags only
-    compareA(value) {
-        this.flagZ = this.regs[REG_A] === value;
-        this.flagC = this.regs[REG_A] < value;
+    // ADD, ADC: returns the sum
+    addBytes(left, right, carry) {
+        const sum = left + right + carry;
+        const result = sum & 0xFF;
+        this.flagS = result > 0x7F;
+        this.flagZ = result === 0;
+        this.flagH = ((left ^ right ^ sum) & 0x10) !== 0;
+        this.flagPV = ((left ^ sum) & (right ^ sum) & 0x80) !== 0;
+        this.flagN = false;
+        this.flagC = sum > 0xFF;
+        return result;
     }
 
-    adjustFFPlusUpdateZC(result) {
-        const adjustedValue = this.adjustFF(result);
-        this.flagZ = adjustedValue === 0;
-        this.flagC = result > 255 || result < 0;
-        return adjustedValue;
+    // SUB, SBC, CP, NEG: returns the difference
+    subtractBytes(left, right, carry) {
+        const difference = left - right - carry;
+        const result = difference & 0xFF;
+        this.flagS = result > 0x7F;
+        this.flagZ = result === 0;
+        this.flagH = ((left ^ right ^ difference) & 0x10) !== 0;
+        this.flagPV = ((left ^ right) & (left ^ difference) & 0x80) !== 0;
+        this.flagN = true;
+        this.flagC = difference < 0;
+        return result;
     }
 
-    adjustFFFFUpdateC(result) {
-        this.flagC = result > 0xFFFF;
-        const adjustedValue = this.adjustFFFF(result);
-        return adjustedValue;
+    // S, Z and even parity of a result, with H and N clear: rotates, shifts, IN, RLD, OR, XOR
+    setResultFlags(result) {
+        this.flagS = result > 0x7F;
+        this.flagZ = result === 0;
+        this.flagH = false;
+        this.flagPV = EVEN_PARITY[result];
+        this.flagN = false;
     }
 
-    adjustFFPlusUpdateZ(result) {
-        const adjustedValue = this.adjustFF(result);
-        this.flagZ = adjustedValue === 0;
-        return adjustedValue;
-    }
-
-    updateAZC(value) {
-        this.regs[REG_A] = value;
-        this.flagZ = value === 0;
+    // AND, XOR, OR: only AND sets H
+    storeLogicResult(result, halfCarry) {
+        this.regs[REG_A] = result;
+        this.setResultFlags(result);
+        this.flagH = halfCarry;
         this.flagC = false;
+    }
+
+    increment(value) {
+        const result = (value + 1) & 0xFF;
+        this.flagS = result > 0x7F;
+        this.flagZ = result === 0;
+        this.flagH = (result & 0x0F) === 0;
+        this.flagPV = result === 0x80;
+        this.flagN = false;
+        return result;
+    }
+
+    decrement(value) {
+        const result = (value - 1) & 0xFF;
+        this.flagS = result > 0x7F;
+        this.flagZ = result === 0;
+        this.flagH = (result & 0x0F) === 0x0F;
+        this.flagPV = result === 0x7F;
+        this.flagN = true;
+        return result;
+    }
+
+    // ADD HL/IX/IY,rr leaves S, Z and P/V unchanged
+    addWords(left, right) {
+        const sum = left + right;
+        this.flagH = ((left ^ right ^ sum) & 0x1000) !== 0;
+        this.flagN = false;
+        this.flagC = sum > 0xFFFF;
+        return sum & 0xFFFF;
+    }
+
+    // ADC HL,rr and SBC HL,rr set every flag from the 16-bit result
+    addWordsWithCarry(left, right) {
+        const sum = left + right + this.carryIn();
+        this.flagPV = ((left ^ sum) & (right ^ sum) & 0x8000) !== 0;
+        return this.setWordResultFlags(left, right, sum, false);
+    }
+
+    subtractWordsWithCarry(left, right) {
+        const difference = left - right - this.carryIn();
+        this.flagPV = ((left ^ right) & (left ^ difference) & 0x8000) !== 0;
+        return this.setWordResultFlags(left, right, difference, true);
+    }
+
+    setWordResultFlags(left, right, unwrapped, isSubtraction) {
+        const result = unwrapped & 0xFFFF;
+        this.flagS = result > 0x7FFF;
+        this.flagZ = result === 0;
+        this.flagH = ((left ^ right ^ unwrapped) & 0x1000) !== 0;
+        this.flagN = isSubtraction;
+        this.flagC = unwrapped !== result;
+        return result;
+    }
+
+    // DAA: corrects A to two decimal digits after adding or subtracting decimal bytes
+    decimalAdjust() {
+        const accumulator = this.regs[REG_A];
+        let correction = 0;
+        if (this.flagH || (accumulator & 0x0F) > 9) correction |= 0x06;
+        if (this.flagC || accumulator > 0x99) {
+            correction |= 0x60;
+            this.flagC = true;
+        }
+        const result = (this.flagN ? accumulator - correction : accumulator + correction) & 0xFF;
+        this.regs[REG_A] = result;
+        this.flagS = result > 0x7F;
+        this.flagZ = result === 0;
+        this.flagH = ((accumulator ^ result) & 0x10) !== 0;
+        this.flagPV = EVEN_PARITY[result];
     }
 
     // Register pair access
@@ -262,6 +396,40 @@ class Z80CPU {
         this.regs[REG_E] = value;
     }
 
+    // Any pair by the file position of its high byte: BC, DE, HL, IX or IY
+    getPair(highRegister) {
+        return this.bytesToWord(this.regs[highRegister + 1], this.regs[highRegister]);
+    }
+
+    setPair(highRegister, value) {
+        this.regs[highRegister] = value >> 8;
+        this.regs[highRegister + 1] = value;
+    }
+
+    // The register pair field of an opcode: 0=BC 1=DE 2=HL 3=SP
+    readRegister16(field) {
+        return field === 3 ? this.SP : this.getPair(field * 2);
+    }
+
+    writeRegister16(field, value) {
+        if (field === 3) {
+            this.SP = value;
+        } else {
+            this.setPair(field * 2, value);
+        }
+    }
+
+    writeWordToMemory(address, value) {
+        this.memory[address] = value;
+        this.memory[this.adjustFFFF(address + 1)] = value >> 8;
+    }
+
+    exchangeStackTop(highRegister) {
+        const stackTop = this.readWordFromMemory(this.memory, this.SP);
+        this.writeWordToMemory(this.SP, this.getPair(highRegister));
+        this.setPair(highRegister, stackTop);
+    }
+
     // The 8-bit register field of an opcode: 0=B 1=C 2=D 3=E 4=H 5=L 6=(HL) 7=A
     readRegister8(field) {
         if (field === REGISTER_FIELD_HL_INDIRECT) {
@@ -283,14 +451,14 @@ class Z80CPU {
     aluOperation(operation, value) {
         const accumulator = this.regs[REG_A];
         switch (operation) {
-            case 0: this.regs[REG_A] = this.adjustFFPlusUpdateZC(accumulator + value); break;
-            case 1: this.regs[REG_A] = this.adjustFFPlusUpdateZC(accumulator + value + this.carryIn()); break;
-            case 2: this.regs[REG_A] = this.adjustFFPlusUpdateZC(accumulator - value); break;
-            case 3: this.regs[REG_A] = this.adjustFFPlusUpdateZC(accumulator - value - this.carryIn()); break;
-            case 4: this.updateAZC(accumulator & value); break;
-            case 5: this.updateAZC(accumulator ^ value); break;
-            case 6: this.updateAZC(accumulator | value); break;
-            default: this.compareA(value); break;
+            case 0: this.regs[REG_A] = this.addBytes(accumulator, value, 0); break;
+            case 1: this.regs[REG_A] = this.addBytes(accumulator, value, this.carryIn()); break;
+            case 2: this.regs[REG_A] = this.subtractBytes(accumulator, value, 0); break;
+            case 3: this.regs[REG_A] = this.subtractBytes(accumulator, value, this.carryIn()); break;
+            case 4: this.storeLogicResult(accumulator & value, true); break;
+            case 5: this.storeLogicResult(accumulator ^ value, false); break;
+            case 6: this.storeLogicResult(accumulator | value, false); break;
+            default: this.subtractBytes(accumulator, value, 0); break;
         }
     }
 
@@ -332,6 +500,7 @@ class Z80CPU {
         const regs = this.regs;
         const instructionAddress = this.PC;
         const opcode = this.fetchByte();
+        this.refreshCounter = (this.refreshCounter + 1) & 0x7F;
 
         // Groups with a regular encoding are decoded from the opcode's bit fields:
         // bits 0-2 and 3-5 name 8-bit registers (see readRegister8)
@@ -348,16 +517,19 @@ class Z80CPU {
         }
         switch (opcode & 0xC7) {
             case 0x04: // INC r
-                this.writeRegister8(destinationField, this.adjustFFPlusUpdateZ(this.readRegister8(destinationField) + 1));
+                this.writeRegister8(destinationField, this.increment(this.readRegister8(destinationField)));
                 return null;
             case 0x05: // DEC r
-                this.writeRegister8(destinationField, this.adjustFFPlusUpdateZ(this.readRegister8(destinationField) - 1));
+                this.writeRegister8(destinationField, this.decrement(this.readRegister8(destinationField)));
                 return null;
             case 0x06: // LD r,n
                 this.writeRegister8(destinationField, this.fetchByte());
                 return null;
             case 0xC6: // ADD/ADC/SUB/SBC/AND/XOR/OR/CP A,n
                 this.aluOperation(destinationField, this.fetchByte());
+                return null;
+            case 0xC7: // RST: a one-byte CALL to address 0, 8, 10H ... 38H
+                this.callAddress(opcode & 0x38);
                 return null;
         }
 
@@ -368,26 +540,25 @@ class Z80CPU {
             case 0x08: // EX AF, AF'
                 // Exchange AF with shadow AF'
                 const tempA = regs[REG_A];
-                const tempZ = this.flagZ;
-                const tempC = this.flagC;
+                const tempF = this.flagByte;
                 regs[REG_A] = this.shadowA;
-                this.flagZ = this.shadowFlagZ;
-                this.flagC = this.shadowFlagC;
+                this.flagByte = this.shadowF;
                 this.shadowA = tempA;
-                this.shadowFlagZ = tempZ;
-                this.shadowFlagC = tempC;
+                this.shadowF = tempF;
                 break;
             case 0x07: // RLCA
                 // Rotate Left Circular Accumulator
                 const bit7 = (regs[REG_A] & 0x80) >> 7;
                 regs[REG_A] = (regs[REG_A] << 1) | bit7;
                 this.flagC = bit7 !== 0;
+                this.flagH = this.flagN = false;
                 break;
             case 0x0F: // RRCA
                 // Rotate Right Circular Accumulator
                 const bit0 = regs[REG_A] & 0x01;
                 regs[REG_A] = (regs[REG_A] >> 1) | (bit0 << 7);
                 this.flagC = bit0 !== 0;
+                this.flagH = this.flagN = false;
                 break;
             case 0x17: // RLA
                 // Rotate Left Accumulator through carry
@@ -395,6 +566,7 @@ class Z80CPU {
                 const newCarry = (regs[REG_A] & 0x80) !== 0;
                 regs[REG_A] = (regs[REG_A] << 1) | oldCarry;
                 this.flagC = newCarry;
+                this.flagH = this.flagN = false;
                 break;
             case 0x1F: // RRA
                 // Rotate Right Accumulator through carry
@@ -402,15 +574,23 @@ class Z80CPU {
                 const newCarryRRA = (regs[REG_A] & 0x01) !== 0;
                 regs[REG_A] = (regs[REG_A] >> 1) | oldCarryRRA;
                 this.flagC = newCarryRRA;
+                this.flagH = this.flagN = false;
                 break;
             case 0x37: // SCF - Set Carry Flag
                 this.flagC = true;
+                this.flagH = this.flagN = false;
                 break;
             case 0x3F: // CCF - Complement Carry Flag
+                this.flagH = this.flagC;
+                this.flagN = false;
                 this.flagC = !this.flagC;
                 break;
             case 0x2F: // CPL - Complement accumulator
                 regs[REG_A] = ~regs[REG_A];
+                this.flagH = this.flagN = true;
+                break;
+            case 0x27: // DAA
+                this.decimalAdjust();
                 break;
             case 0x76: // HALT
                 // Halt execution
@@ -440,6 +620,18 @@ class Z80CPU {
             case 0xD8: // RET C
                 this.returnIf(this.flagC);
                 break;
+            case 0xE0: // RET PO (parity odd, or no overflow)
+                this.returnIf(!this.flagPV);
+                break;
+            case 0xE8: // RET PE (parity even, or overflow)
+                this.returnIf(this.flagPV);
+                break;
+            case 0xF0: // RET P (plus)
+                this.returnIf(!this.flagS);
+                break;
+            case 0xF8: // RET M (minus)
+                this.returnIf(this.flagS);
+                break;
             case 0x18: // JR n
                 this.jumpRelativeIf(true);
                 break;
@@ -447,18 +639,10 @@ class Z80CPU {
                 this.setHL(this.fetchWord());
                 break;
             case 0x22: // LD (nn), HL
-                {
-                    const addr = this.fetchWord();
-                    memory[addr] = regs[REG_L];
-                    memory[this.adjustFFFF(addr + 1)] = regs[REG_H];
-                }
+                this.writeWordToMemory(this.fetchWord(), this.getHL());
                 break;
             case 0x2A: // LD HL, (nn)
-                {
-                    const addr = this.fetchWord();
-                    regs[REG_L] = memory[addr];
-                    regs[REG_H] = memory[this.adjustFFFF(addr + 1)];
-                }
+                this.setHL(this.readWordFromMemory(memory, this.fetchWord()));
                 break;
             case 0x0A: // LD A, (BC)
                 regs[REG_A] = memory[this.getBC()];
@@ -482,18 +666,13 @@ class Z80CPU {
                 }
                 break;
             case 0xE3: // EX (SP), HL
-                {
-                    const sp = this.SP;
-                    const temp_L = regs[REG_L];
-                    const temp_H = regs[REG_H];
-                    regs[REG_L] = memory[sp];
-                    regs[REG_H] = memory[this.adjustFFFF(sp + 1)];
-                    memory[sp] = temp_L;
-                    memory[this.adjustFFFF(sp + 1)] = temp_H;
-                }
+                this.exchangeStackTop(REG_H);
                 break;
             case 0x31: // LD SP, nn
                 this.SP = this.fetchWord();
+                break;
+            case 0xF9: // LD SP, HL
+                this.SP = this.getHL();
                 break;
             case 0x01: // LD BC, nn
                 this.setBC(this.fetchWord());
@@ -534,16 +713,16 @@ class Z80CPU {
                 this.SP = this.adjustFFFF(this.SP - 1);
                 break;
             case 0x09: // ADD HL, BC
-                this.setHL(this.adjustFFFFUpdateC(this.getHL() + this.getBC()));
+                this.setHL(this.addWords(this.getHL(), this.getBC()));
                 break;
             case 0x19: // ADD HL, DE
-                this.setHL(this.adjustFFFFUpdateC(this.getHL() + this.getDE()));
+                this.setHL(this.addWords(this.getHL(), this.getDE()));
                 break;
             case 0x29: // ADD HL, HL
-                this.setHL(this.adjustFFFFUpdateC(this.getHL() + this.getHL()));
+                this.setHL(this.addWords(this.getHL(), this.getHL()));
                 break;
             case 0x39: // ADD HL, SP
-                this.setHL(this.adjustFFFFUpdateC(this.getHL() + this.SP));
+                this.setHL(this.addWords(this.getHL(), this.SP));
                 break;
 
             // I/O
@@ -554,6 +733,14 @@ class Z80CPU {
             case 0xDB: // IN A, (n)
                 const inPort = this.fetchByte();
                 regs[REG_A] = this.InPort(inPort);
+                break;
+
+            // Interrupt enable state
+            case 0xF3: // DI
+                this.interruptsEnabled = this.savedInterruptsEnabled = false;
+                break;
+            case 0xFB: // EI
+                this.interruptsEnabled = this.savedInterruptsEnabled = true;
                 break;
 
             // Conditional jumps
@@ -585,6 +772,18 @@ class Z80CPU {
             case 0xD2: // JP NC, nn
                 this.jumpIf(!this.flagC);
                 break;
+            case 0xE2: // JP PO, nn
+                this.jumpIf(!this.flagPV);
+                break;
+            case 0xEA: // JP PE, nn
+                this.jumpIf(this.flagPV);
+                break;
+            case 0xF2: // JP P, nn
+                this.jumpIf(!this.flagS);
+                break;
+            case 0xFA: // JP M, nn
+                this.jumpIf(this.flagS);
+                break;
             case 0xC3: // JP nn
                 this.PC = this.fetchWord();
                 break;
@@ -606,6 +805,19 @@ class Z80CPU {
                 this.callIf(this.flagC);
                 break;
 
+            case 0xE4: // CALL PO, nn
+                this.callIf(!this.flagPV);
+                break;
+            case 0xEC: // CALL PE, nn
+                this.callIf(this.flagPV);
+                break;
+            case 0xF4: // CALL P, nn
+                this.callIf(!this.flagS);
+                break;
+            case 0xFC: // CALL M, nn
+                this.callIf(this.flagS);
+                break;
+
             // Stack operations
             case 0xC5: // PUSH BC
                 this.pushWord(this.getBC());
@@ -620,11 +832,7 @@ class Z80CPU {
                 this.pushWord(this.getHL());
                 break;
             case 0xF5: // PUSH AF
-                // Create proper F register encoding - Z80 flag register format
-                // Bit 7: S (sign), Bit 6: Z (zero), Bit 5: unused, Bit 4: H (half-carry)
-                // Bit 3: unused, Bit 2: P/V (parity/overflow), Bit 1: N (subtract), Bit 0: C (carry)
-                const flagByte = (this.flagZ ? 0x40 : 0) | (this.flagC ? 0x01 : 0);
-                this.pushWord(this.bytesToWord(flagByte, regs[REG_A]));
+                this.pushWord(this.bytesToWord(this.flagByte, regs[REG_A]));
                 break;
             case 0xD1: // POP DE
                 this.setDE(this.popWord());
@@ -635,60 +843,18 @@ class Z80CPU {
             case 0xF1: // POP AF
                 const af = this.popWord();
                 regs[REG_A] = af >> 8;
-                this.flagZ = (af & 0x40) !== 0;
-                this.flagC = (af & 0x01) !== 0;
+                this.flagByte = af;
                 break;
 
-            // Extended instructions (0xED prefix)
+            // Prefixed groups
+            case 0xCB: // shift and bit instructions
+                return this.executeCBInstruction();
             case 0xED:
-                const extOpcode = this.fetchByte();
-                switch(extOpcode) {
-                    case 0x44: // NEG
-                        regs[REG_A] = this.adjustFFPlusUpdateZC(0 - regs[REG_A]);
-                        break;
-                    case 0xB1: // CPIR: repeat through PC so long searches yield to the UI.
-                        this.flagZ = regs[REG_A] === memory[this.getHL()];
-                        this.setHL(this.adjustFFFF(this.getHL() + 1));
-                        this.setBC(this.adjustFFFF(this.getBC() - 1));
-                        if (!this.flagZ && this.getBC() !== 0) this.PC = this.adjustFFFF(this.PC - 2);
-                        // Unlike CP, CPIR preserves carry. A and memory are unchanged.
-                        break;
-                    case 0xB0: // LDIR
-                        let hl = this.getHL();
-                        let de = this.getDE();
-                        let bc = this.getBC();
-
-                        // do-while: real Z80 decrements BC before testing, so BC=0 on entry means 65536 transfers
-                        this.blockBytesSinceClockRead += bc || 65536;
-                        do {
-                            // Copy byte from (HL) to (DE)
-                            memory[de] = memory[hl];
-
-                            // Increment HL and DE
-                            hl = this.adjustFFFF(hl + 1);
-                            de = this.adjustFFFF(de + 1);
-
-                            // Decrement BC
-                            bc = this.adjustFFFF(bc - 1);
-                        } while (bc > 0);
-
-                        // Update registers with final values
-                        this.setHL(hl);
-                        this.setDE(de);
-                        this.setBC(bc);
-                        break;
-                    default:
-                        return `Unknown extended opcode: 0xED 0x${formatHex2(extOpcode)} at address 0x${formatHex4(this.PC - 2)}`;
-                }
-                break;
-
-            case 0xCB: // CB prefix - shift and bit instructions
-                const cbOpcode = this.fetchByte();
-                const cbError = this.executeCBInstruction(cbOpcode);
-                if (cbError !== null) {
-                    return cbError;
-                }
-                break;
+                return this.executeExtendedInstruction();
+            case 0xDD:
+                return this.executeIndexInstruction(REG_IXH, opcode);
+            case 0xFD:
+                return this.executeIndexInstruction(REG_IYH, opcode);
 
             default:
                 // Return error for unknown instructions
@@ -697,84 +863,343 @@ class Z80CPU {
         return null; // Success - no error
     }
 
-    // CB-prefixed instructions. The second byte is fully regular: bits 3-7 name the
-    // operation (0-7 rotate/shift, 8-15 BIT b, 16-23 RES b, 24-31 SET b, with the bit
-    // number in bits 3-5) and bits 0-2 the register (see readRegister8). One switch on
-    // bits 3-7 keeps this a single jump table.
-    executeCBInstruction(cbOpcode) {
+    // CB-prefixed instructions: bits 0-2 of the second byte name the register
+    // (see readRegister8). Returns null on success or an error string.
+    executeCBInstruction() {
+        const cbOpcode = this.fetchByte();
+        this.advanceRefresh(1);
         const registerField = cbOpcode & 7;
-        const bit = (cbOpcode >> 3) & 7;
         const value = this.readRegister8(registerField);
-        let result;
-
-        switch (cbOpcode >> 3) {
-            case 0: result = this.rotateLeftCircular(value); break;      // RLC
-            case 1: result = this.rotateRightCircular(value); break;     // RRC
-            case 2: result = this.rotateLeftThroughCarry(value); break;  // RL
-            case 3: result = this.rotateRightThroughCarry(value); break; // RR
-            case 4: result = this.shiftLeftArithmetic(value); break;     // SLA
-            case 5: result = this.shiftRightArithmetic(value); break;    // SRA
-            case CB_SHIFT_SLL:
-                return `Unknown CB opcode: 0xCB 0x${formatHex2(cbOpcode)} at address 0x${formatHex4(this.PC - 2)}`;
-            case 7: result = this.shiftRightLogical(value); break;       // SRL
-            case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15:
-                this.testBit(bit, value);
-                return null;
-            case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23:
-                result = this.resetBit(bit, value);
-                break;
-            default:
-                result = this.setBit(bit, value);
-                break;
+        if ((cbOpcode & 0xC0) === 0x40) {
+            this.testBit((cbOpcode >> 3) & 7, value);
+            return null;
+        }
+        const result = this.shiftOrChangeBit(cbOpcode, value);
+        if (result === null) {
+            return `Unknown CB opcode: 0xCB 0x${formatHex2(cbOpcode)} at address 0x${formatHex4(this.PC - 2)}`;
         }
         this.writeRegister8(registerField, result);
         return null;
     }
 
-    // Helper methods for shift operations
-    shiftLeftArithmetic(value) {
-        this.flagC = (value & 0x80) !== 0;  // Save bit 7 to carry
-        return this.adjustFFPlusUpdateZ(value << 1);
+    // Bits 3-7 of a CB opcode name the operation: 0-7 rotate/shift, 16-23 RES b, 24-31 SET b,
+    // with the bit number in bits 3-5. BIT b (8-15) has no result; the callers handle it.
+    // Returns null for SLL, which is undocumented on the real chip and not implemented here.
+    // One switch on bits 3-7 keeps this a single jump table.
+    shiftOrChangeBit(cbOpcode, value) {
+        const bit = (cbOpcode >> 3) & 7;
+        switch (cbOpcode >> 3) {
+            case 0: return this.rotated(value << 1 | value >> 7, value & 0x80);           // RLC
+            case 1: return this.rotated(value >> 1 | value << 7, value & 0x01);           // RRC
+            case 2: return this.rotated(value << 1 | this.carryIn(), value & 0x80);       // RL
+            case 3: return this.rotated(value >> 1 | this.carryIn() << 7, value & 0x01);  // RR
+            case 4: return this.rotated(value << 1, value & 0x80);                        // SLA
+            case 5: return this.rotated(value >> 1 | value & 0x80, value & 0x01);         // SRA
+            case CB_SHIFT_SLL: return null;
+            case 7: return this.rotated(value >> 1, value & 0x01);                        // SRL
+            case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23:
+                return this.resetBit(bit, value);
+            default:
+                return this.setBit(bit, value);
+        }
     }
 
-    shiftRightArithmetic(value) {
-        this.flagC = (value & 0x01) !== 0;  // Save bit 0 to carry
-        return this.adjustFFPlusUpdateZ((value >> 1) | (value & 0x80));  // Preserve sign bit
+    // Finishes a rotate or shift: wraps to 8 bits and sets every flag
+    rotated(unwrapped, bitShiftedOut) {
+        const result = unwrapped & 0xFF;
+        this.setResultFlags(result);
+        this.flagC = bitShiftedOut !== 0;
+        return result;
     }
 
-    shiftRightLogical(value) {
-        this.flagC = (value & 0x01) !== 0;  // Save bit 0 to carry
-        return this.adjustFFPlusUpdateZ(value >> 1);  // No sign preservation
-    }
-
+    // S and P/V are documented as unknown; the chip sets them as below
     testBit(bit, value) {
-        const bitMask = 1 << bit;
-        this.flagZ = (value & bitMask) === 0;
+        const isClear = (value & (1 << bit)) === 0;
+        this.flagS = bit === 7 && !isClear;
+        this.flagZ = isClear;
+        this.flagH = true;
+        this.flagPV = isClear;
+        this.flagN = false;
     }
 
-    // Rotate instructions helper methods
-    rotateLeftCircular(value) {
-        const bit7 = (value & 0x80) >> 7;
-        this.flagC = bit7 !== 0;
-        return this.adjustFFPlusUpdateZ((value << 1) | bit7);
+    // DD- and FD-prefixed instructions: HL becomes IX or IY, and (HL) becomes (IX+d) or (IY+d).
+    // H and L become the index register's halves (undocumented), except next to (IX+d).
+    // Returns null on success or an error string.
+    executeIndexInstruction(indexHigh, prefix) {
+        const regs = this.regs;
+        const memory = this.memory;
+        const opcode = this.fetchByte();
+        this.advanceRefresh(1);
+        const sourceField = opcode & 7;
+        const destinationField = (opcode >> 3) & 7;
+        const isMappedRegister = (field) => field === REG_H || field === REG_L;
+        const mappedRegister = (field) => isMappedRegister(field) ? indexHigh + field - REG_H : field;
+        const group = opcode & 0xC0;
+
+        if (group === 0x40 && opcode !== 0x76) { // LD r,r'
+            if (sourceField === REGISTER_FIELD_HL_INDIRECT) {
+                regs[destinationField] = memory[this.fetchIndexedAddress(indexHigh)];
+                return null;
+            }
+            if (destinationField === REGISTER_FIELD_HL_INDIRECT) {
+                memory[this.fetchIndexedAddress(indexHigh)] = regs[sourceField];
+                return null;
+            }
+            if (isMappedRegister(sourceField) || isMappedRegister(destinationField)) {
+                regs[mappedRegister(destinationField)] = regs[mappedRegister(sourceField)];
+                return null;
+            }
+        } else if (group === 0x80) { // ADD/ADC/SUB/SBC/AND/XOR/OR/CP A,r
+            if (sourceField === REGISTER_FIELD_HL_INDIRECT) {
+                this.aluOperation(destinationField, memory[this.fetchIndexedAddress(indexHigh)]);
+                return null;
+            }
+            if (isMappedRegister(sourceField)) {
+                this.aluOperation(destinationField, regs[mappedRegister(sourceField)]);
+                return null;
+            }
+        }
+
+        switch (opcode) {
+            case 0x09: case 0x19: case 0x29: case 0x39: { // ADD IX, rr
+                const pairField = opcode >> 4;
+                const index = this.getPair(indexHigh);
+                this.setPair(indexHigh, this.addWords(index, pairField === 2 ? index : this.readRegister16(pairField)));
+                break;
+            }
+            case 0x21: this.setPair(indexHigh, this.fetchWord()); break;                                      // LD IX, nn
+            case 0x22: this.writeWordToMemory(this.fetchWord(), this.getPair(indexHigh)); break;              // LD (nn), IX
+            case 0x2A: this.setPair(indexHigh, this.readWordFromMemory(memory, this.fetchWord())); break;     // LD IX, (nn)
+            case 0x23: this.setPair(indexHigh, this.getPair(indexHigh) + 1); break;                           // INC IX
+            case 0x2B: this.setPair(indexHigh, this.getPair(indexHigh) - 1); break;                           // DEC IX
+            case 0x24: case 0x2C: { // INC IXH, INC IXL
+                const register = mappedRegister(destinationField);
+                regs[register] = this.increment(regs[register]);
+                break;
+            }
+            case 0x25: case 0x2D: { // DEC IXH, DEC IXL
+                const register = mappedRegister(destinationField);
+                regs[register] = this.decrement(regs[register]);
+                break;
+            }
+            case 0x26: case 0x2E: // LD IXH, n and LD IXL, n
+                regs[mappedRegister(destinationField)] = this.fetchByte();
+                break;
+            case 0x34: { // INC (IX+d)
+                const address = this.fetchIndexedAddress(indexHigh);
+                memory[address] = this.increment(memory[address]);
+                break;
+            }
+            case 0x35: { // DEC (IX+d)
+                const address = this.fetchIndexedAddress(indexHigh);
+                memory[address] = this.decrement(memory[address]);
+                break;
+            }
+            case 0x36: { // LD (IX+d), n
+                const address = this.fetchIndexedAddress(indexHigh);
+                memory[address] = this.fetchByte();
+                break;
+            }
+            case 0xCB: { // Shift and bit instructions on (IX+d); the displacement precedes the opcode
+                const address = this.fetchIndexedAddress(indexHigh);
+                const cbOpcode = this.fetchByte();
+                if ((cbOpcode & 0xC0) === 0x40) {
+                    this.testBit((cbOpcode >> 3) & 7, memory[address]);
+                    break;
+                }
+                const result = this.shiftOrChangeBit(cbOpcode, memory[address]);
+                if (result === null) {
+                    return `Unknown indexed CB opcode: 0x${formatHex2(prefix)} 0xCB 0x${formatHex2(cbOpcode)} at address 0x${formatHex4(this.PC - 4)}`;
+                }
+                memory[address] = result;
+                // Undocumented: a register field other than (HL) also receives the result
+                const copyField = cbOpcode & 7;
+                if (copyField !== REGISTER_FIELD_HL_INDIRECT) regs[copyField] = result;
+                break;
+            }
+            case 0xE1: this.setPair(indexHigh, this.popWord()); break;  // POP IX
+            case 0xE3: this.exchangeStackTop(indexHigh); break;         // EX (SP), IX
+            case 0xE5: this.pushWord(this.getPair(indexHigh)); break;   // PUSH IX
+            case 0xE9: this.PC = this.getPair(indexHigh); break;        // JP (IX)
+            case 0xF9: this.SP = this.getPair(indexHigh); break;        // LD SP, IX
+            default:
+                // The chip ignores the prefix here; a program that relies on that is more likely a mistake
+                return `Unknown indexed opcode: 0x${formatHex2(prefix)} 0x${formatHex2(opcode)} at address 0x${formatHex4(this.PC - 2)}`;
+        }
+        return null;
     }
 
-    rotateRightCircular(value) {
-        const bit0 = value & 0x01;
-        this.flagC = bit0 !== 0;
-        return this.adjustFFPlusUpdateZ((value >> 1) | (bit0 << 7));
+    // Reads the displacement byte at PC and returns the address IX+d or IY+d
+    fetchIndexedAddress(indexHigh) {
+        return this.adjustFFFF(this.getPair(indexHigh) + this.toSignedByte(this.fetchByte()));
     }
 
-    rotateLeftThroughCarry(value) {
-        const oldCarry = this.carryIn();
-        this.flagC = (value & 0x80) !== 0;
-        return this.adjustFFPlusUpdateZ((value << 1) | oldCarry);
+    // ED-prefixed instructions; returns null on success or an error string
+    executeExtendedInstruction() {
+        const regs = this.regs;
+        const memory = this.memory;
+        const extOpcode = this.fetchByte();
+        this.advanceRefresh(1);
+
+        if ((extOpcode & 0xC0) === 0x40) {
+            const registerField = (extOpcode >> 3) & 7;
+            const pairField = (extOpcode >> 4) & 3;
+            switch (extOpcode & 7) {
+                case 0: { // IN r, (C); register field 6 sets only the flags
+                    const value = this.InPort(regs[REG_C]);
+                    this.setResultFlags(value);
+                    if (registerField !== REGISTER_FIELD_HL_INDIRECT) regs[registerField] = value;
+                    return null;
+                }
+                case 1: // OUT (C), r; register field 6 writes 0
+                    this.OutPort(regs[REG_C], registerField === REGISTER_FIELD_HL_INDIRECT ? 0 : regs[registerField]);
+                    return null;
+                case 2: // SBC HL, rr and ADC HL, rr
+                    this.setHL((extOpcode & 8) === 0
+                        ? this.subtractWordsWithCarry(this.getHL(), this.readRegister16(pairField))
+                        : this.addWordsWithCarry(this.getHL(), this.readRegister16(pairField)));
+                    return null;
+                case 3: // LD (nn), rr and LD rr, (nn)
+                    if ((extOpcode & 8) === 0) {
+                        this.writeWordToMemory(this.fetchWord(), this.readRegister16(pairField));
+                    } else {
+                        this.writeRegister16(pairField, this.readWordFromMemory(memory, this.fetchWord()));
+                    }
+                    return null;
+                case 4: // NEG
+                    regs[REG_A] = this.subtractBytes(0, regs[REG_A], 0);
+                    return null;
+                case 5: // RETN and RETI
+                    this.interruptsEnabled = this.savedInterruptsEnabled;
+                    this.popPC();
+                    return null;
+                case 6: // IM 0, IM 1, IM 2: bits 3-4 are 0 or 1 for mode 0, 2 for mode 1, 3 for mode 2
+                    this.interruptMode = Math.max(0, (registerField & 3) - 1);
+                    return null;
+            }
+        }
+
+        switch (extOpcode) {
+            case 0x47: // LD I, A
+                this.interruptVector = regs[REG_A];
+                break;
+            case 0x4F: // LD R, A
+                this.refreshCounter = regs[REG_A] & 0x7F;
+                this.refreshBit7 = regs[REG_A] & 0x80;
+                break;
+            case 0x57: // LD A, I
+                this.loadAWithInterruptFlags(this.interruptVector);
+                break;
+            case 0x5F: // LD A, R
+                this.loadAWithInterruptFlags(this.refreshRegister);
+                break;
+            case 0x67: { // RRD: rotates the low digit of A and both digits of (HL) right
+                const address = this.getHL();
+                const value = memory[address];
+                memory[address] = (regs[REG_A] << 4) | (value >> 4);
+                regs[REG_A] = (regs[REG_A] & 0xF0) | (value & 0x0F);
+                this.setResultFlags(regs[REG_A]);
+                break;
+            }
+            case 0x6F: { // RLD: the same digits, left
+                const address = this.getHL();
+                const value = memory[address];
+                memory[address] = (value << 4) | (regs[REG_A] & 0x0F);
+                regs[REG_A] = (regs[REG_A] & 0xF0) | (value >> 4);
+                this.setResultFlags(regs[REG_A]);
+                break;
+            }
+            case 0xA0: this.blockLoad(1, 1); break;                                   // LDI
+            case 0xA8: this.blockLoad(-1, 1); break;                                  // LDD
+            // BC decrements before the test, so BC=0 on entry means 65536 transfers
+            case 0xB0: this.blockLoad(1, this.getBC() || 65536); break;               // LDIR
+            case 0xB8: this.blockLoad(-1, this.getBC() || 65536); break;              // LDDR
+            case 0xA1: this.blockCompare(1); break;                                   // CPI
+            case 0xA9: this.blockCompare(-1); break;                                  // CPD
+            case 0xB1: this.blockCompare(1); this.repeatIf(!this.flagZ && this.flagPV); break;  // CPIR
+            case 0xB9: this.blockCompare(-1); this.repeatIf(!this.flagZ && this.flagPV); break; // CPDR
+            case 0xA2: this.blockInput(1); break;                                     // INI
+            case 0xAA: this.blockInput(-1); break;                                    // IND
+            case 0xB2: this.blockInput(1); this.repeatIf(!this.flagZ); break;         // INIR
+            case 0xBA: this.blockInput(-1); this.repeatIf(!this.flagZ); break;        // INDR
+            case 0xA3: this.blockOutput(1); break;                                    // OUTI
+            case 0xAB: this.blockOutput(-1); break;                                   // OUTD
+            case 0xB3: this.blockOutput(1); this.repeatIf(!this.flagZ); break;        // OTIR
+            case 0xBB: this.blockOutput(-1); this.repeatIf(!this.flagZ); break;       // OTDR
+            default:
+                return `Unknown extended opcode: 0xED 0x${formatHex2(extOpcode)} at address 0x${formatHex4(this.PC - 2)}`;
+        }
+        return null;
     }
 
-    rotateRightThroughCarry(value) {
-        const oldCarry = this.carryIn() << 7;
-        this.flagC = (value & 0x01) !== 0;
-        return this.adjustFFPlusUpdateZ((value >> 1) | oldCarry);
+    loadAWithInterruptFlags(value) {
+        this.regs[REG_A] = value;
+        this.setResultFlags(value);
+        this.flagPV = this.savedInterruptsEnabled;
+    }
+
+    // Repeating block instructions step PC back to themselves, so a long one yields to the UI
+    repeatIf(condition) {
+        if (condition) this.PC = this.adjustFFFF(this.PC - 2);
+    }
+
+    // LDI, LDD, LDIR, LDDR: copies byteCount bytes from (HL) to (DE), moving both by step
+    blockLoad(step, byteCount) {
+        const memory = this.memory;
+        let source = this.getHL();
+        let destination = this.getDE();
+        for (let copied = 0; copied < byteCount; copied++) {
+            memory[destination] = memory[source];
+            source = this.adjustFFFF(source + step);
+            destination = this.adjustFFFF(destination + step);
+        }
+        const remaining = this.adjustFFFF(this.getBC() - byteCount);
+        this.setHL(source);
+        this.setDE(destination);
+        this.setBC(remaining);
+        this.flagH = false;
+        this.flagPV = remaining !== 0;
+        this.flagN = false;
+        this.blockBytesSinceClockRead += byteCount;
+        this.advanceRefresh((byteCount - 1) * 2); // each repeat fetches both opcode bytes again
+    }
+
+    // CPI, CPD, CPIR, CPDR: like CP (HL), but C is preserved and P/V means BC is not 0
+    blockCompare(step) {
+        const carry = this.flagC;
+        this.subtractBytes(this.regs[REG_A], this.memory[this.getHL()], 0);
+        this.setHL(this.getHL() + step);
+        this.setBC(this.getBC() - 1);
+        this.flagPV = this.getBC() !== 0;
+        this.flagC = carry;
+    }
+
+    // INI, IND, INIR, INDR: port (C) to (HL), counted by B
+    blockInput(step) {
+        const value = this.InPort(this.regs[REG_C]);
+        this.memory[this.getHL()] = value;
+        this.setHL(this.getHL() + step);
+        this.finishBlockIO(value, this.adjustFF(this.regs[REG_C] + step));
+    }
+
+    // OUTI, OUTD, OTIR, OTDR: (HL) to port (C), counted by B
+    blockOutput(step) {
+        const value = this.memory[this.getHL()];
+        this.OutPort(this.regs[REG_C], value);
+        this.setHL(this.getHL() + step);
+        this.finishBlockIO(value, this.regs[REG_L]);
+    }
+
+    // Only Z and N are documented; the others follow what the chip does, which adds the value
+    // to an address byte
+    finishBlockIO(value, addressByte) {
+        const count = this.adjustFF(this.regs[REG_B] - 1);
+        const sum = value + addressByte;
+        this.regs[REG_B] = count;
+        this.setResultFlags(count);
+        this.flagH = this.flagC = sum > 0xFF;
+        this.flagPV = EVEN_PARITY[(sum & 7) ^ count];
+        this.flagN = (value & 0x80) !== 0;
     }
 
     // Bit manipulation helper methods
