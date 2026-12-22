@@ -103,6 +103,8 @@ const assemblerCharset = typeof module !== 'undefined' && module.exports
 class Z80Assembler {
     static MEMORY_SIZE = 65536;
     static EMPTY_LISTING = "No machine code generated.";
+    // These bytes start multi-byte instructions, so they are not opcodes by themselves
+    static PREFIX_BYTES = [0xCB, 0xDD, 0xED, 0xFD];
     static RELATIVE_MIN = -128;
     static RELATIVE_MAX = 127;
     static DIRECTIVE_OPERANDS = {
@@ -827,8 +829,10 @@ class Z80Assembler {
 
         const missingSingleBytes = [];
         for (let i = 0; i < 256; i++) {
-            const hex2 = formatHex2(i);
-            if (!opcodes.has(hex2)) missingSingleBytes.push('0x' + hex2);
+            // opcodes holds decimal sequences, so a one-byte opcode's key is its decimal text
+            if (!Z80Assembler.PREFIX_BYTES.includes(i) && !opcodes.has(String(i))) {
+                missingSingleBytes.push('0x' + formatHex2(i));
+            }
         }
 
         return {duplicateMnemonicOperands, duplicateOpcodes, missingSingleBytes };
