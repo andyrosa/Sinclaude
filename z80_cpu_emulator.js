@@ -22,8 +22,10 @@ const REG_IXH = 8;
 const REG_IYH = 10;
 const REGISTER_FILE_SIZE = 12;
 
-// CB-prefixed rotate/shift operation number (bits 3-5 of the second opcode byte)
-const CB_SHIFT_SLL = 6;
+// Interrupt modes 0 and 1 both call this address: in mode 0 the CPU executes the byte on the
+// data bus, and no device drives the bus, so it reads FF, which is RST 38H
+const INTERRUPT_HANDLER_ADDRESS = 0x38;
+const UNDRIVEN_DATA_BUS = 0xFF;
 
 // Flag register (F) bits. Bits 3 and 5 have no documented meaning and read as 0 here.
 const FLAG_S = 0x80;  // sign: bit 7 of the result
@@ -62,16 +64,43 @@ class Z80CPU {
         this.flagByte = 0;
         this.shadowA = 0;
         this.shadowF = 0;
-        // No device raises interrupts, so the interrupt state is only stored and read back
+        this.resetInterrupts();
+        // R: opcode fetches advance the low 7 bits; bit 7 changes only through LD R,A
+        this.refreshCounter = 0;
+        this.refreshBit7 = 0;
+        this.blockBytesSinceClockRead = 0;
+    }
+
+    // A program that starts must not receive interrupts that its predecessor enabled
+    resetInterrupts() {
         this.interruptVector = 0;
         this.interruptMode = 0;
         this.interruptsEnabled = false;      // IFF1
         this.savedInterruptsEnabled = false; // IFF2
-        // R: opcode fetches advance the low 7 bits; bit 7 changes only through LD R,A
-        this.refreshCounter = 0;
-        this.refreshBit7 = 0;
+        this.interruptsHeldForOneInstruction = false; // after EI and after an ignored prefix
+        this.interruptPending = false;
         this.halted = false;
-        this.blockBytesSinceClockRead = 0;
+    }
+
+    // A device calls this to raise a maskable interrupt. The request stays pending until the
+    // program enables interrupts; further requests before then merge into it.
+    requestInterrupt() {
+        this.interruptPending = true;
+    }
+
+    // HALT with interrupts enabled waits for the next interrupt; without them it ends the program
+    get waitingForInterrupt() {
+        return this.halted && this.interruptsEnabled;
+    }
+
+    acceptInterrupt() {
+        this.interruptPending = false;
+        this.interruptsEnabled = this.savedInterruptsEnabled = false;
+        this.advanceRefresh(1);
+        this.pushWord(this.PC);
+        this.PC = this.interruptMode === 2
+            ? this.readWordFromMemory(this.memory, this.bytesToWord(UNDRIVEN_DATA_BUS, this.interruptVector))
+            : INTERRUPT_HANDLER_ADDRESS;
     }
 
     // Register snapshot for callers outside the emulator (display, tests)
@@ -160,8 +189,8 @@ class Z80CPU {
         let instructionsExecuted = 0;
         let error = null;
 
-        // Reset halted state when starting execution
-        this.halted = false;
+        // Execution continues after a HALT, unless the HALT is still waiting for its interrupt
+        this.halted = this.waitingForInterrupt && !this.interruptPending;
         this.blockBytesSinceClockRead = 0;
 
         // Store memory and iomap references for helper functions
@@ -175,6 +204,13 @@ class Z80CPU {
                 this.blockBytesSinceClockRead = 0;
                 if (performance.now() >= deadline) break;
             }
+            // The instruction after EI runs first, so that EI, RET leaves a handler before the next one starts.
+            // Accepting takes a step of its own, so that Step shows the arrival at the handler.
+            if (this.interruptPending && this.interruptsEnabled && !this.interruptsHeldForOneInstruction) {
+                this.acceptInterrupt();
+                continue;
+            }
+            this.interruptsHeldForOneInstruction = false;
             const instructionAddress = this.PC;
             try {
                 error = this.executeInstruction();
@@ -741,6 +777,7 @@ class Z80CPU {
                 break;
             case 0xFB: // EI
                 this.interruptsEnabled = this.savedInterruptsEnabled = true;
+                this.interruptsHeldForOneInstruction = true;
                 break;
 
             // Conditional jumps
@@ -852,9 +889,9 @@ class Z80CPU {
             case 0xED:
                 return this.executeExtendedInstruction();
             case 0xDD:
-                return this.executeIndexInstruction(REG_IXH, opcode);
+                return this.executeIndexInstruction(REG_IXH);
             case 0xFD:
-                return this.executeIndexInstruction(REG_IYH, opcode);
+                return this.executeIndexInstruction(REG_IYH);
 
             default:
                 // Return error for unknown instructions
@@ -874,17 +911,12 @@ class Z80CPU {
             this.testBit((cbOpcode >> 3) & 7, value);
             return null;
         }
-        const result = this.shiftOrChangeBit(cbOpcode, value);
-        if (result === null) {
-            return `Unknown CB opcode: 0xCB 0x${formatHex2(cbOpcode)} at address 0x${formatHex4(this.PC - 2)}`;
-        }
-        this.writeRegister8(registerField, result);
+        this.writeRegister8(registerField, this.shiftOrChangeBit(cbOpcode, value));
         return null;
     }
 
     // Bits 3-7 of a CB opcode name the operation: 0-7 rotate/shift, 16-23 RES b, 24-31 SET b,
     // with the bit number in bits 3-5. BIT b (8-15) has no result; the callers handle it.
-    // Returns null for SLL, which is undocumented on the real chip and not implemented here.
     // One switch on bits 3-7 keeps this a single jump table.
     shiftOrChangeBit(cbOpcode, value) {
         const bit = (cbOpcode >> 3) & 7;
@@ -895,7 +927,7 @@ class Z80CPU {
             case 3: return this.rotated(value >> 1 | this.carryIn() << 7, value & 0x01);  // RR
             case 4: return this.rotated(value << 1, value & 0x80);                        // SLA
             case 5: return this.rotated(value >> 1 | value & 0x80, value & 0x01);         // SRA
-            case CB_SHIFT_SLL: return null;
+            case 6: return this.rotated(value << 1 | 1, value & 0x80);                    // SLL (undocumented)
             case 7: return this.rotated(value >> 1, value & 0x01);                        // SRL
             case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23:
                 return this.resetBit(bit, value);
@@ -925,9 +957,10 @@ class Z80CPU {
     // DD- and FD-prefixed instructions: HL becomes IX or IY, and (HL) becomes (IX+d) or (IY+d).
     // H and L become the index register's halves (undocumented), except next to (IX+d).
     // Returns null on success or an error string.
-    executeIndexInstruction(indexHigh, prefix) {
+    executeIndexInstruction(indexHigh) {
         const regs = this.regs;
         const memory = this.memory;
+        const opcodeAddress = this.PC;
         const opcode = this.fetchByte();
         this.advanceRefresh(1);
         const sourceField = opcode & 7;
@@ -1008,9 +1041,6 @@ class Z80CPU {
                     break;
                 }
                 const result = this.shiftOrChangeBit(cbOpcode, memory[address]);
-                if (result === null) {
-                    return `Unknown indexed CB opcode: 0x${formatHex2(prefix)} 0xCB 0x${formatHex2(cbOpcode)} at address 0x${formatHex4(this.PC - 4)}`;
-                }
                 memory[address] = result;
                 // Undocumented: a register field other than (HL) also receives the result
                 const copyField = cbOpcode & 7;
@@ -1023,8 +1053,11 @@ class Z80CPU {
             case 0xE9: this.PC = this.getPair(indexHigh); break;        // JP (IX)
             case 0xF9: this.SP = this.getPair(indexHigh); break;        // LD SP, IX
             default:
-                // The chip ignores the prefix here; a program that relies on that is more likely a mistake
-                return `Unknown indexed opcode: 0x${formatHex2(prefix)} 0x${formatHex2(opcode)} at address 0x${formatHex4(this.PC - 2)}`;
+                // The prefix does not affect this opcode, so the next step executes the opcode alone and
+                // counts its fetch. Executing it here would recurse once per byte of a run of prefixes.
+                this.PC = opcodeAddress;
+                this.advanceRefresh(-1);
+                this.interruptsHeldForOneInstruction = true;
         }
         return null;
     }

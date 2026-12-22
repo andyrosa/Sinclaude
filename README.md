@@ -83,6 +83,37 @@ The simulator starts a new sound after a CPU execution batch and clears ports 2 
 
 Switching away from the tab suspends audio; returning resumes it. Sound requests made while hidden are consumed without queuing notes for later playback.
 
+### Using the Frame Interrupt
+
+The display raises a maskable interrupt after each refresh (~60Hz). Interrupts are off until the program executes `EI`. In `IM 0` and `IM 1`, the interrupt calls address 38H. In `IM 2`, it calls the address stored at I\*256+255.
+
+`HALT` with interrupts enabled waits for the next interrupt:
+
+```assembly
+ORG 0
+JP start
+
+ORG 38H           ; Interrupt handler
+PUSH AF
+LD A, (frames)
+INC A
+LD (frames), A
+POP AF
+EI                ; Accepting an interrupt turned them off
+RETI
+
+frames: DB 0
+
+start:
+IM 1
+EI
+loop:
+HALT              ; Wait for the next frame
+JP loop
+```
+
+An interrupt that arrives while interrupts are off waits until `EI`. The display raises none in single-step mode, except that Step at a waiting `HALT` delivers one.
+
 ### Delaying using the Frame Counter
 
 ```assembly
@@ -222,9 +253,9 @@ test("CCF", "carry=flip");
 
 ## Current Limitations
 
-- Undocumented instructions are mostly missing: the assembler accepts none, and the CPU stops with an error on SLL. Bits 3 and 5 of the flag register always read as 0.
-- Nothing raises interrupts, neither maskable nor NMI, even though it would be fun and useful. EI, DI, IM, RETI, and RETN only update the interrupt state that `LD A,I` and `LD A,R` report.
-- HALT stops the program and switches to single-step mode
+- The assembler accepts no undocumented instructions; enter them with `DB`. The CPU runs SLL, the instructions on the halves of IX and IY, the DD CB and FD CB forms that also store the result in a register, and the undocumented ED 40 to ED 7F forms. It ignores a DD or FD prefix before an instruction that the prefix does not change, and Step stops after such a prefix. It stops with an error on other undefined ED opcodes. Bits 3 and 5 of the flag register always read as 0.
+- Nothing raises a non-maskable interrupt (NMI)
+- HALT with interrupts disabled stops the program and switches to single-step mode
 - No ROM emulation.
 - "Fast" mode is only slightly faster than normal mode. That's good and bad
 - Emulation can occupy most of the browser's main thread.

@@ -583,7 +583,7 @@ async function main() {
   assert.equal(f.bugs.length, 0);
 
   const runtime = fixture();
-  runtime.sim.setAssemblyCode('DB 221');
+  runtime.sim.setAssemblyCode('DB 237,0');
   runtime.sim.assembleAndRun();
   assert.equal(runtime.sim.state, runtime.STATE.STEPPING, 'A CPU fault exits running mode');
   assert.equal(runtime.sim.cpu.PC, 0, 'PC stays on the failing opcode');
@@ -595,7 +595,7 @@ async function main() {
   runtime.sim.memory[0] = 0x76;
   runtime.sim.runRequest();
   assert.equal(runtime.sim.cpu.PC, 1, 'Reset and Run execute again after correcting the fault');
-  for (const bytes of [[0xcb, 0x30], [0xed, 0]]) {
+  for (const bytes of [[0xed, 0], [0xed, 0xff]]) {
     runtime.sim.memory.set(bytes);
     runtime.sim.cpu.set(0);
     const result = runtime.sim.cpu.executeSteps(runtime.sim.memory, runtime.sim.ioMap, 1);

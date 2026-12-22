@@ -961,6 +961,9 @@ class Simulator {
         // Increment FRAME_COUNT_PORT on each frame
         const currentCount = this.InPort(FRAME_COUNT_PORT);
         this.OutPort(FRAME_COUNT_PORT, (currentCount + 1) & 0xff);
+
+        // Not while stepping: a frame passes between two clicks, so every Step would enter the handler
+        if (this.state === STATE.FREE_RUNNING) this.cpu.requestInterrupt();
       },
       1000 / FPS,
       true
@@ -1294,6 +1297,7 @@ class Simulator {
     this.clearScreen();
     Z80Assembler.loadOpcodesIntoMemory(this.memory, this.instructionDetails);
 
+    this.cpu.resetInterrupts();
     if (this.state === STATE.FREE_RUNNING) {
       // Hot-reload case: preserve CPU state, just inform user
       userMessage("Code hot-reloaded - may need Reset to run properly");
@@ -1757,6 +1761,8 @@ class Simulator {
         return;
       }
 
+      if (this.cpu.waitingForInterrupt) break;
+
       if (result.halted) {
         userMessage("CPU halted - switched to stepping mode");
         this.setState(STATE.STEPPING);
@@ -1823,6 +1829,8 @@ class Simulator {
   }
 
   executeOneInstruction() {
+    // No frames raise interrupts while stepping, so Step supplies the one that a HALT waits for
+    if (this.cpu.waitingForInterrupt) this.cpu.requestInterrupt();
     const result = this.cpu.executeSteps(this.memory, this.ioMap, 1);
     this.instructionCount += result.instructionsExecuted;
 
