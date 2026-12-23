@@ -8,5 +8,6 @@ const SIMULATOR_SAMPLES = {
     { id: "spaceInvader", name: "'Space Invader'", source: SPACE_INVADER_ASM },
     { id: "claudasaur", name: "'Claudasaur'", source: CLAUDASAUR_ASM },
     { id: "chess", name: "'1.3K Chess'", source: CHESS_ASM },
+    { id: "bugHunt", name: "'Bug Hunt'", source: BUG_HUNT_ASM },
   ],
 };

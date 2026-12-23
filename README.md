@@ -23,7 +23,7 @@ A vanilla HTML/CSS/JavaScript Sinclair ZX81/Z80 emulator that runs entirely in t
 - Share and save small programs using serverless URL
 - Runs directly from the file system — no server or Node required
 - For screens less than 768 pixels wide the UI hides less-relevant assembly buttons and auto-collapses sections in stepping mode
-- Six bundled sample programs
+- Seven bundled sample programs
 
 ## Technical Details
 
@@ -56,7 +56,7 @@ Both keyboard ports use ZX81 character codes and uppercase letters. Arrow keys s
 1. Open `simulator.html` directly in a web browser, or open `index.html` and click the simulator button
 2. The **Character Set Test** is the initial startup selection. The **On startup** menu setting can select another sample or a blank editor. To load a program:
    - Click **Clear** to write your own Z80 assembly code, or
-   - Load **Debugger Test**, **Performance Test**, **Space Invader**, **Claudasaur**, or **1.3K Chess** using a load button or the program menu on a narrow screen.
+   - Load **Debugger Test**, **Performance Test**, **Space Invader**, **Claudasaur**, **1.3K Chess**, or **Bug Hunt** using a load button or the program menu on a narrow screen.
 3. Click "Assemble and Run" to compile and execute the code
 4. Use "Break" to pause and switch to single-step mode
 5. Use "Run" to resume continuous execution
@@ -201,6 +201,7 @@ Selecting a bundled sample creates a short `sample` link. Assembling edited or c
 - `space_invader_asm.js`: A lone 'Space Invader' game
 - `chess_asm.js`: 1.3K Chess, a native Z80 game with castling, en passant and promotion
 - `claudasaur_asm.js`: First-person maze game with a pursuing starburst monster
+- `bug_hunt_asm.js`: Bug Hunt, a first-person shooter that casts one ray per pixel column
 
 ### Testing:
 - `tester.js`: Testing framework and utilities
@@ -287,6 +288,16 @@ Play Black by typing a move such as `E7E5`. Press **Escape** to clear the curren
 Adds: castling, en passant, promotion, and checkmate and stalemate detection. Missing: repetition, 50-move rule, and insufficient-material detection.
 
 [1.3K Chess](simulator.html?sample=chess).
+
+### Bug Hunt
+
+A first-person shooter inside a computer's memory: fix every bug on three levels, then leave through the RUN door. The Z80 program casts 64 rays per picture and draws textured walls, sliding doors, and scaled creatures with the ZX81 block and grey characters. The music is Grieg's *In the Hall of the Mountain King*.
+
+- W/S or up/down: walk. A/D or left/right: turn. Q/E: step sideways.
+- Space: POKE. M: map. N: music on or off. P: pause.
+- Health is memory, 16K when full. Memory chips restore 4K, and tapes hold 15 POKEs.
+
+[Bug Hunt](simulator.html?sample=bugHunt).
 
 ## About This Project
 

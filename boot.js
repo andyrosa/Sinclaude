@@ -57,6 +57,7 @@ function loadScripts() {
     "space_invader_asm.js",
     "claudasaur_asm.js",
     "chess_asm.js",
+    "bug_hunt_asm.js",
     "sample_programs.js",
     "simulator.js",
     "initialization.js",
