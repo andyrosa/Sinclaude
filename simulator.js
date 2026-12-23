@@ -1787,6 +1787,10 @@ class Simulator {
     }
 
     const currentTime = performance.now();
+    // Browsers round performance.now() (Chromium to 0.1 ms), so a frame can read the same time as
+    // Run or the frame before it. No rate exists over zero time, and one NaN or Infinity would stay
+    // in the average; the next frame measures from the same start, so no instructions are lost.
+    if (currentTime === this.mipsLastUpdate) return;
     const timeElapsed = (currentTime - this.mipsLastUpdate) / 1000;
     const instructionsExecuted =
       this.instructionCount - this.mipsInstructionCount;
