@@ -636,6 +636,57 @@ async function main() {
   const unbudgeted = budget.sim.cpu.executeSteps(new Uint8Array(65536), new Uint8Array(256), 500);
   assert.equal(unbudgeted.instructionsExecuted, 500, 'Unbudgeted callers retain exact instruction counts');
 
+  const frames = fixture();
+  // Only the timer's interrupt is under test; the screen and rate displays need a real page
+  Object.assign(frames.sim, { updateScreen() {}, updateRefreshRate() {}, updateMIPS() {} });
+  frames.sim.setupDisplayUpdates();
+  const runFrame = () => {
+    frames.fire(frames.sim.displayUpdateInterval);
+    if (frames.sim.runLoopInterval !== null) frames.fire(frames.sim.runLoopInterval);
+  };
+  const FRAME_COUNTER = 0x4000;
+  frames.sim.setAssemblyCode(`ORG 0
+    JP start
+    ORG 38H
+    PUSH AF
+    LD A,(4000H)
+    INC A
+    LD (4000H),A
+    POP AF
+    EI
+    RETI
+    start: IM 1
+    EI
+    loop: HALT
+    JP loop`);
+  frames.sim.assembleAndRun();
+  assert.equal(frames.sim.state, frames.STATE.FREE_RUNNING, 'HALT with interrupts on keeps running');
+  for (let frame = 1; frame <= 5; frame++) {
+    runFrame();
+    assert.equal(frames.sim.memory[FRAME_COUNTER], frame, 'Each frame raises one interrupt');
+  }
+  frames.sim.breakRequest();
+  runFrame();
+  assert.equal(frames.sim.cpu.interruptPending, false, 'Frames raise no interrupts while stepping');
+  assert.equal(frames.sim.cpu.waitingForInterrupt, true);
+  frames.sim.stepRequest();
+  assert.equal(frames.sim.cpu.PC, 0x38, 'Step at a waiting HALT enters the handler');
+  frames.sim.runRequest();
+  runFrame();
+  assert.equal(frames.sim.cpu.interruptsEnabled, true);
+  frames.sim.setAssemblyCode('ORG 0\nloop: JP loop');
+  frames.sim.assembleAndRun();
+  // The last program's handler is still in memory, so it would count an interrupt
+  const countBefore = frames.sim.memory[FRAME_COUNTER];
+  for (let frame = 0; frame < 3; frame++) runFrame();
+  assert.equal(frames.sim.memory[FRAME_COUNTER], countBefore,
+    'A new program does not receive interrupts that the last one enabled');
+  frames.sim.breakRequest();
+  frames.sim.setAssemblyCode('ORG 0\nHALT');
+  frames.sim.assembleAndRun();
+  assert.equal(frames.sim.state, frames.STATE.STEPPING, 'HALT with interrupts off stops the program');
+  assert.equal(frames.bugs.length, 0);
+
   const invalid = fixture();
   invalid.sim.memory[0] = 42;
   invalid.sim.setAssemblyCode('ORG 65536\nLD A,42');
@@ -645,6 +696,6 @@ async function main() {
   assert.equal(invalid.sim.listing.isError, true);
   assert.match(invalid.sim.listing.text, /ORG address out of range/);
   assert.equal(invalid.sim.runLoopInterval, null);
-  console.log('Simulator passed: shared URLs, URL autostart and refresh, screen data, boot cancellation, audio lifecycle, CPU faults, timer cleanup, execution deadlines, and assembly rejection.');
+  console.log('Simulator passed: shared URLs, URL autostart and refresh, screen data, boot cancellation, audio lifecycle, CPU faults, timer cleanup, execution deadlines, frame interrupts, and assembly rejection.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
