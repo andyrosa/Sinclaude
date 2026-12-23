@@ -2,7 +2,7 @@
 // This file contains all the test cases for the Z80 CPU emulator
 // The tests are separated from the test infrastructure for better organization
 
-function runZ80CPUEmulatorTestClass(test, test_expect_error) {
+function runZ80CPUEmulatorTestClass(test, test_expect_error, test_interrupt) {
   test("NOP");
 
   test("HALT", "halted=t");
@@ -1314,6 +1314,152 @@ function runZ80CPUEmulatorTestClass(test, test_expect_error) {
     "b=0x03, zero=f, carry=t",
     "SLL B - undocumented: shift left and set bit 0"
   );
+
+  // Restarts, and conditions on the parity and sign flags
+  test("RST 28H", "pc=0x28, sp=0xFFFD, [0xFFFD]=1");
+  test("RST 38H", "pc=0x38, sp=0xFFFD, [0xFFFD]=1");
+  test("XOR A\nJP PE,1234H", "pc=0x1234, zero=t, carry=f, parity=t, sign=f", "JP PE taken on even parity");
+  test("XOR A\nJP PO,1234H", "zero=t, carry=f", "JP PO not taken on even parity");
+  test("XOR A\nJP P,1234H", "pc=0x1234, zero=t, carry=f", "JP P taken on a positive result");
+  test("XOR A\nJP M,1234H", "zero=t, carry=f", "JP M not taken on a positive result");
+  test("LD A,80H\nOR A\nCALL M,1234H", "pc=0x1234, sp=0xFFFD, [0xFFFD]=6, a=0x80, zero=f, carry=f, sign=t",
+    "CALL M taken on a negative result");
+  test("LD A,80H\nOR A\nCALL P,1234H", "a=0x80, zero=f, carry=f", "CALL P not taken on a negative result");
+  test("LD BC,1234H\nPUSH BC\nLD A,80H\nOR A\nRET PO",
+    "pc=0x1234, a=0x80, b=0x12, c=0x34, [0xFFFD]=0x34, [0xFFFE]=0x12, zero=f, carry=f, parity=f",
+    "RET PO taken on odd parity");
+  test("LD BC,1234H\nPUSH BC\nLD A,80H\nOR A\nRET PE",
+    "sp=0xFFFD, a=0x80, b=0x12, c=0x34, [0xFFFD]=0x34, [0xFFFE]=0x12, zero=f, carry=f",
+    "RET PE not taken on odd parity");
+
+  // Arithmetic and all six flags
+  test("LD A,7FH\nINC A", "a=0x80, zero=f, sign=t, half=t, parity=t, subtract=f", "INC overflows into the sign");
+  test("LD A,80H\nDEC A", "a=0x7F, zero=f, sign=f, half=t, parity=t, subtract=t", "DEC overflows out of the sign");
+  test("LD A,10H\nCP 1", "a=0x10, zero=f, carry=f, sign=f, half=t, parity=f, subtract=t", "CP borrows from bit 4");
+  test("LD A,7FH\nSCF\nADC A,0", "a=0x80, zero=f, carry=f, sign=t, half=t, parity=t, subtract=f", "ADC A adds the carry");
+  test("LD A,80H\nNEG", "a=0x80, zero=f, carry=t, sign=t, half=f, parity=t, subtract=t", "NEG of 80H overflows");
+  test("LD A,19H\nADD A,28H\nDAA", "a=0x47, zero=f, carry=f, sign=f, half=f, parity=t, subtract=f", "DAA after addition");
+  test("LD A,99H\nADD A,1\nDAA", "zero=t, carry=t, half=t, parity=t", "DAA carries out of 99");
+  test("LD A,42H\nSUB 15H\nDAA", "a=0x27, zero=f, carry=f, half=f, parity=t, subtract=t", "DAA after subtraction");
+  test("LD HL,7FFFH\nSCF\nADC HL,BC", "h=0x80, zero=f, carry=f, sign=t, half=t, parity=t, subtract=f", "ADC HL overflows");
+  test("LD HL,1\nLD DE,1\nOR A\nSBC HL,DE", "h=0, l=0, e=1, zero=t, carry=f, parity=f, subtract=t", "SBC HL to zero");
+  test("LD DE,1\nOR A\nSBC HL,DE", "h=0xFF, l=0xFF, e=1, zero=f, carry=t, sign=t, half=t", "SBC HL borrows");
+  test("LD BC,00D7H\nPUSH BC\nPOP AF",
+    "c=0xD7, [0xFFFD]=0xD7, zero=t, carry=t, sign=t, half=t, parity=t, subtract=t", "POP AF loads all six flags");
+  test("XOR A\nPUSH AF", "sp=0xFFFD, [0xFFFD]=0x44, zero=t, carry=f", "PUSH AF stores zero and parity");
+
+  // Rotate digits
+  test("LD HL,2000H\nLD (HL),34H\nLD A,12H\nRRD",
+    "h=0x20, a=0x14, [0x2000]=0x23, zero=f, sign=f, half=f, parity=t, subtract=f", "RRD rotates digits right");
+  test("LD HL,2000H\nLD (HL),34H\nLD A,12H\nRLD",
+    "h=0x20, a=0x13, [0x2000]=0x42, zero=f, parity=f", "RLD rotates digits left");
+
+  // 16-bit loads and exchanges
+  test("LD BC,1234H\nLD (2000H),BC\nLD DE,(2000H)",
+    "b=0x12, c=0x34, d=0x12, e=0x34, [0x2000]=0x34, [0x2001]=0x12", "LD (nn),BC and LD DE,(nn)");
+  test("LD (2000H),SP\nLD BC,1234H\nLD (3000H),BC\nLD SP,(3000H)",
+    "b=0x12, c=0x34, sp=0x1234, [0x2000]=0xFF, [0x2001]=0xFF, [0x3000]=0x34, [0x3001]=0x12", "LD (nn),SP and LD SP,(nn)");
+  test("LD BC,1234H\nPUSH BC\nLD HL,5678H\nEX (SP),HL",
+    "b=0x12, c=0x34, h=0x12, l=0x34, sp=0xFFFD, [0xFFFD]=0x78, [0xFFFE]=0x56", "EX (SP),HL");
+
+  // Block instructions. A repeating one takes a step per pass, so the NOP supplies the second pass.
+  test("LD HL,2000H\nLD DE,3000H\nLD BC,2\nLD (HL),55H\nLDI",
+    "h=0x20, l=1, d=0x30, e=1, c=1, [0x2000]=0x55, [0x3000]=0x55, half=f, parity=t, subtract=f", "LDI with BC left");
+  test("LD HL,2000H\nLD DE,3000H\nLD BC,1\nLD (HL),55H\nLDD",
+    "h=0x1F, l=0xFF, d=0x2F, e=0xFF, [0x2000]=0x55, [0x3000]=0x55, parity=f", "LDD exhausts BC");
+  test("LD HL,2001H\nLD DE,3001H\nLD BC,2\nLD (HL),55H\nLDDR",
+    "h=0x1F, l=0xFF, d=0x2F, e=0xFF, [0x2001]=0x55, [0x3001]=0x55, parity=f", "LDDR copies downward");
+  test("LD HL,2000H\nLD BC,2\nLD A,5\nCPI",
+    "a=5, h=0x20, l=1, c=1, zero=f, sign=f, half=f, parity=t, subtract=t", "CPI without a match");
+  test("LD HL,2000H\nLD BC,1\nLD A,5\nCPD",
+    "a=5, h=0x1F, l=0xFF, zero=f, parity=f, subtract=t", "CPD exhausts BC");
+  test("LD HL,2001H\nLD (HL),5\nDEC HL\nLD BC,9\nLD A,5\nCPIR\nNOP",
+    "pc=13, a=5, h=0x20, l=2, c=7, [0x2001]=5, zero=t, parity=t", "CPIR stops at the match");
+  test("LD HL,2000H\nLD (HL),5\nINC HL\nLD BC,9\nLD A,5\nCPDR\nNOP",
+    "pc=13, a=5, h=0x1F, l=0xFF, c=7, [0x2000]=5, zero=t, parity=t", "CPDR stops at the match");
+
+  // Port instructions through C
+  test("LD BC,8110H\nOUT (C),B\nIN D,(C)",
+    "b=0x81, c=0x10, d=0x81, port[0x10]=0x81, zero=f, sign=t, half=f, parity=t, subtract=f", "OUT (C),B and IN D,(C)");
+  test("LD HL,2000H\nLD (HL),77H\nLD BC,0210H\nOUTI",
+    "b=1, c=0x10, h=0x20, l=1, [0x2000]=0x77, port[0x10]=0x77, zero=f, carry=f", "OUTI");
+  test("LD HL,2000H\nLD (HL),77H\nLD BC,0110H\nOUTD",
+    "c=0x10, h=0x1F, l=0xFF, [0x2000]=0x77, port[0x10]=0x77, zero=t, carry=t", "OUTD");
+  test("LD HL,2001H\nLD (HL),77H\nDEC HL\nLD BC,0210H\nOTIR\nNOP",
+    "pc=11, c=0x10, h=0x20, l=2, [0x2001]=0x77, port[0x10]=0x77, zero=t, carry=f", "OTIR sends two bytes");
+  test("LD HL,2000H\nLD (HL),77H\nINC HL\nLD BC,0210H\nOTDR\nNOP",
+    "pc=11, c=0x10, h=0x1F, l=0xFF, [0x2000]=0x77, port[0x10]=0x77, zero=t, carry=t", "OTDR sends two bytes");
+  test("LD BC,5A10H\nOUT (C),B\nLD HL,2000H\nLD B,1\nINI",
+    "c=0x10, h=0x20, l=1, [0x2000]=0x5A, port[0x10]=0x5A, zero=t, carry=f", "INI");
+  test("LD BC,5A10H\nOUT (C),B\nLD HL,2000H\nLD B,2\nIND",
+    "b=1, c=0x10, h=0x1F, l=0xFF, [0x2000]=0x5A, port[0x10]=0x5A, zero=f, carry=f", "IND");
+  test("LD BC,5A10H\nOUT (C),B\nLD HL,2000H\nLD B,2\nINIR\nNOP",
+    "pc=12, c=0x10, h=0x20, l=2, [0x2000]=0x5A, [0x2001]=0x5A, port[0x10]=0x5A, zero=t, carry=f", "INIR reads two bytes");
+  test("LD BC,5A10H\nOUT (C),B\nLD HL,2001H\nLD B,2\nINDR\nNOP",
+    "pc=12, c=0x10, h=0x1F, l=0xFF, [0x2000]=0x5A, [0x2001]=0x5A, port[0x10]=0x5A, zero=t, carry=f", "INDR reads two bytes");
+
+  // The same operations through both index registers
+  for (const [index, key] of [["IX", "ix"], ["IY", "iy"]]) {
+    const testIndexed = (assembly, expectations, name) =>
+      test(`LD ${index},2000H\n${assembly.replace(/ii/g, index)}`, `${key}=0x2000, ${expectations}`, `${index}: ${name}`);
+    testIndexed("LD (ii+5),7\nLD B,(ii+5)\nLD (ii-1),B", "b=7, [0x2005]=7, [0x1FFF]=7", "loads with a displacement");
+    testIndexed("LD (ii+5),7FH\nINC (ii+5)", "[0x2005]=0x80, zero=f, sign=t, parity=t", "INC (ii+d)");
+    testIndexed("DEC (ii-2)", "[0x1FFE]=0xFF, zero=f, sign=t, half=t, subtract=t", "DEC (ii+d)");
+    testIndexed("LD (ii+1),3\nLD A,5\nADD A,(ii+1)", "a=8, [0x2001]=3, zero=f, carry=f", "ADD A,(ii+d)");
+    testIndexed("LD (ii+1),3\nLD A,5\nSCF\nADC A,(ii+1)", "a=9, [0x2001]=3, zero=f, carry=f", "ADC A,(ii+d)");
+    testIndexed("LD (ii+1),3\nLD A,5\nSUB (ii+1)", "a=2, [0x2001]=3, zero=f, carry=f", "SUB (ii+d)");
+    testIndexed("LD (ii+1),3\nLD A,5\nSCF\nSBC A,(ii+1)", "a=1, [0x2001]=3, zero=f, carry=f", "SBC A,(ii+d)");
+    testIndexed("LD (ii+1),3\nLD A,5\nAND (ii+1)", "a=1, [0x2001]=3, zero=f, carry=f, half=t", "AND (ii+d)");
+    testIndexed("LD (ii+1),3\nLD A,5\nXOR (ii+1)", "a=6, [0x2001]=3, zero=f, carry=f", "XOR (ii+d)");
+    testIndexed("LD (ii+1),3\nLD A,5\nOR (ii+1)", "a=7, [0x2001]=3, zero=f, carry=f", "OR (ii+d)");
+    testIndexed("LD (ii+1),3\nLD A,5\nCP (ii+1)", "a=5, [0x2001]=3, zero=f, carry=f", "CP (ii+d)");
+    testIndexed("LD (ii+1),81H\nRLC (ii+1)", "[0x2001]=0x03, zero=f, carry=t", "RLC (ii+d)");
+    testIndexed("LD (ii+1),81H\nSRL (ii+1)", "[0x2001]=0x40, zero=f, carry=t", "SRL (ii+d)");
+    testIndexed("SET 3,(ii+1)\nBIT 3,(ii+1)", "[0x2001]=8, zero=f, half=t", "SET and BIT b,(ii+d)");
+    testIndexed("LD (ii+1),0FFH\nRES 7,(ii+1)\nBIT 7,(ii+1)", "[0x2001]=0x7F, zero=t", "RES and BIT b,(ii+d)");
+    testIndexed("PUSH ii\nPOP BC", "b=0x20, [0xFFFE]=0x20", "PUSH");
+    testIndexed("LD SP,ii", "sp=0x2000", "LD SP,ii");
+    testIndexed("JP (ii)", "pc=0x2000", "JP (ii)");
+    testIndexed("LD (3000H),ii\nLD HL,(3000H)", "h=0x20, [0x3001]=0x20", "LD (nn),ii");
+
+    test(`LD ${index},0FFFH\nLD BC,1\nADD ${index},BC`, `${key}=0x1000, c=1, carry=f, half=t, subtract=f`, `ADD ${index},BC`);
+    test(`LD ${index},8000H\nADD ${index},${index}`, `${key}=0, carry=t`, `ADD ${index},${index} carries out`);
+    test(`INC ${index}`, `${key}=1`);
+    test(`DEC ${index}`, `${key}=0xFFFF`);
+    test(`LD BC,1234H\nPUSH BC\nPOP ${index}`,
+      `b=0x12, c=0x34, ${key}=0x1234, [0xFFFD]=0x34, [0xFFFE]=0x12`, `POP ${index}`);
+    test(`LD BC,1234H\nPUSH BC\nLD ${index},5678H\nEX (SP),${index}`,
+      `b=0x12, c=0x34, ${key}=0x1234, sp=0xFFFD, [0xFFFD]=0x78, [0xFFFE]=0x56`, `EX (SP),${index}`);
+    test(`LD BC,1234H\nLD (3000H),BC\nLD ${index},(3000H)`,
+      `b=0x12, c=0x34, ${key}=0x1234, [0x3000]=0x34, [0x3001]=0x12`, `LD ${index},(nn)`);
+  }
+
+  // Interrupt state, I and R
+  test("LD A,90H\nLD I,A\nLD A,I", "a=0x90, i=0x90, zero=f, sign=t, half=f, parity=f, subtract=f", "LD A,I with interrupts off");
+  test("EI\nLD A,I", "zero=t, parity=t", "LD A,I with interrupts on");
+  test("EI\nDI\nLD A,I", "zero=t, parity=f", "DI turns interrupts off");
+  test("LD A,80H\nLD R,A\nLD A,R", "a=0x82, r=0x82, zero=f, sign=t", "R counts opcode fetches and keeps bit 7");
+  test("LD BC,1234H\nPUSH BC\nRETN", "pc=0x1234, b=0x12, c=0x34, [0xFFFD]=0x34, [0xFFFE]=0x12", "RETN returns");
+  test("LD BC,1234H\nPUSH BC\nRETI", "pc=0x1234, b=0x12, c=0x34, [0xFFFD]=0x34, [0xFFFE]=0x12", "RETI returns");
+
+  // Accepting an interrupt
+  test_interrupt("NOP", "pc=2", "Interrupt ignored while interrupts are off");
+  test_interrupt("EI\nNOP", "pc=0x38, sp=0xFFFD, [0xFFFD]=2", "IM 0 interrupt calls 38H");
+  test_interrupt("IM 1\nEI\nNOP", "pc=0x38, sp=0xFFFD, [0xFFFD]=4, interrupts=f", "IM 1 interrupt calls 38H");
+  test_interrupt("LD HL,1234H\nLD (90FFH),HL\nLD A,90H\nLD I,A\nIM 2\nEI\nNOP",
+    "pc=0x1234, sp=0xFFFD, [0xFFFD]=14, a=0x90, i=0x90, h=0x12, l=0x34, [0x90FF]=0x34, [0x9100]=0x12",
+    "IM 2 interrupt calls the address in the vector table");
+  test_interrupt("EI\nHALT", "pc=0x38, sp=0xFFFD, [0xFFFD]=2", "HALT waits and resumes on an interrupt");
+  test_interrupt("EI", "pc=2, interrupts=t", "The instruction after EI runs before the interrupt");
+  test_interrupt("EI\nNOP\nDB 0DDH", "pc=4", "No interrupt between a prefix and its opcode");
+
+  // Undocumented instructions that real chips run
+  test("DB 0DDH,26H,12H\nDB 0DDH,2EH,34H\nLD A,1\nDB 0DDH,85H", "ix=0x1234, a=0x35, zero=f, carry=f", "LD IXH,n, LD IXL,n and ADD A,IXL");
+  test("LD IY,2000H\nLD (IY+5),81H\nDB 0FDH,0CBH,5,0", "iy=0x2000, b=3, [0x2005]=3, zero=f, carry=t", "RLC (IY+5) also stores in B");
+  test("LD IX,2000H\nDB 0DDH,0CBH,1,36H", "ix=0x2000, [0x2001]=1, zero=f, carry=f", "SLL (IX+1)");
+  test("LD BC,8110H\nOUT (C),B\nDB 0EDH,70H", "b=0x81, c=0x10, port[0x10]=0x81, zero=f, sign=t, parity=t", "IN F,(C) sets only the flags");
+  test("LD BC,8110H\nOUT (C),B\nDB 0EDH,71H", "b=0x81, c=0x10, port[0x10]=0", "OUT (C),0");
+  test("LD C,5\nDB 0DDH\nLD B,C", "b=5, c=5, r=3", "A DD prefix without an effect is ignored");
 
   // Test that expects a specific error message - should pass when it gets the expected error
   test_expect_error("LD HL,0\nLD (HL),0", "Unexpected memory changes: [0x0000]: 0x21→0x00");

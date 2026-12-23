@@ -10,6 +10,9 @@
 //   "a=0xFF, b=0x80, h=0x12, l=0x34, sp=0xFFFD, pc=0x1234"
 //   "zero=t, carry=f" or "zero=true, carry=false"
 //   "zero=flip" - expect flag to change from initial state
+//   "ix=0x1234, iy=0x1234, i=0x90"
+//   "sign=t, half=f, parity=t, subtract=f, r=0x05, interrupts=t" - checked only where a test names them, because
+//     most instructions change them and every instruction changes R
 //   - Values can be hex (0xFF) or decimal (255)
 //
 // MEMORY & I/O:
@@ -24,6 +27,10 @@
 //   - Z0C0/Z0C1/Z1C0/Z1C1 = Zero flag false/true, Carry flag false/true combinations
 //   - Each test runs 4 times with different initial flag states
 //   - Essential for instructions like PUSH AF where flag register values affect results
+//
+// INTERRUPTS:
+//   test_interrupt("IM 1\nEI\nNOP", "pc=0x38, sp=0xFFFD, [0xFFFD]=4", "name")
+//   - Runs the program, raises an interrupt, then runs one more step
 //
 // AUTOMATIC EXCEPTIONS (allowed without specification):
 //   1. Program Counter (PC): defaults to machine code length if not specified
@@ -49,7 +56,9 @@ class Z80CPUEmulatorTestClass extends TestFramework {
     const iomapSnapshot = new Uint8Array(iomap.length);
 
     const BYTE_REGISTERS = ["A", "B", "C", "D", "E", "H", "L"];
-    const CHECKED_REGISTERS = [...BYTE_REGISTERS, "SP"];
+    const CHECKED_REGISTERS = [...BYTE_REGISTERS, "SP", "IX", "IY", "I"];
+    // Compared only where a test names them
+    const NAMED_ONLY_FLAGS = { sign: "S", half: "H", parity: "PV", subtract: "N" };
 
     // Flag-specific expectation sections, one pattern per Z/C combination in flagCombos order
     const FLAG_COMBO_NAMES = ["Z0C0", "Z0C1", "Z1C0", "Z1C1"];
@@ -192,7 +201,8 @@ class Z80CPUEmulatorTestClass extends TestFramework {
       assembly,
       expectations = "",
       testName = null,
-      expectedError = null
+      expectedError = null,
+      raisesInterrupt = false
     ) {
       const flagCombos = [
         { Z: false, C: false },
@@ -254,6 +264,13 @@ class Z80CPUEmulatorTestClass extends TestFramework {
 
           // Execute - run one step per instruction line
           execResult = cpu.executeSteps(memory, iomap, instructionCount);
+          if (raisesInterrupt && !execResult.error) {
+            if (cpu.waitingForInterrupt && cpu.executeSteps(memory, iomap, 1).instructionsExecuted !== 0) {
+              throw new Error("HALT did not wait for the interrupt");
+            }
+            cpu.requestInterrupt();
+            execResult = cpu.executeSteps(memory, iomap, 1);
+          }
 
           // Check for execution errors first
           if (execResult.error) {
@@ -294,6 +311,25 @@ class Z80CPUEmulatorTestClass extends TestFramework {
                 );
               }
             }
+          }
+
+          for (const [key, flagName] of Object.entries(NAMED_ONLY_FLAGS)) {
+            if (expected.hasOwnProperty(key) && execResult.registers.F[flagName] !== expected[key]) {
+              throw new Error(
+                `Flag ${flagName} mismatch: expected ${expected[key]} but got ${execResult.registers.F[flagName]}`
+              );
+            }
+          }
+          if (expected.hasOwnProperty("r") && execResult.registers.R !== expected.r) {
+            throw new Error(
+              `Register R: expected 0x${formatHex2(expected.r)}, got 0x${formatHex2(execResult.registers.R)}`
+            );
+          }
+
+          if (expected.hasOwnProperty("interrupts") && cpu.interruptsEnabled !== expected.interrupts) {
+            throw new Error(
+              `Interrupts enabled: expected ${expected.interrupts}, got ${cpu.interruptsEnabled}`
+            );
           }
 
           // Check that unspecified flags are preserved
@@ -507,7 +543,7 @@ class Z80CPUEmulatorTestClass extends TestFramework {
     }
 
     // Test function with optional test name
-    function test(assembly, expectations = "", testName = null) {
+    function test(assembly, expectations = "", testName = null, raisesInterrupt = false) {
       // Check if test name is required (more than one instruction line)
       const instructionLines = countInstructionLines(assembly);
       if (instructionLines > 1 && !testName) {
@@ -517,7 +553,12 @@ class Z80CPUEmulatorTestClass extends TestFramework {
         return;
       }
 
-      test_helper(assembly, expectations, testName, null);
+      test_helper(assembly, expectations, testName, null, raisesInterrupt);
+    }
+
+    // Runs the program, raises an interrupt, then runs one more step
+    function test_interrupt(assembly, expectations, testName) {
+      test(assembly, expectations, testName, true);
     }
 
     // Test function for expected errors
@@ -527,7 +568,7 @@ class Z80CPUEmulatorTestClass extends TestFramework {
 
     this.sinks.log("Starting Z80 CPU tests with key=value expectations...\n");
 
-    runZ80CPUEmulatorTestClass(test, test_expect_error);
+    runZ80CPUEmulatorTestClass(test, test_expect_error, test_interrupt);
 
     // Complete tests using inherited method
     return this.completeTests();

@@ -106,8 +106,104 @@ class Z80AssemblerTestClass extends TestFramework {
     this.testBranchRange();
     this.testMultipleOrg();
     this.testMemoryBoundsAndCompleteParsing();
+    this.testPublishedEncodings();
+    this.testIndexedAndRestartErrors();
 
     return this.completeTests();
+  }
+
+  // The expected bytes come from a published Z80 opcode reference, not from this assembler, so
+  // they also catch a mistake in the formulas that generate the instruction set.
+  // Assembled as one program because these tests run in the page at boot.
+  testPublishedEncodings() {
+    const encodings = `
+      INC IX=DD23 | INC IY=FD23 | INC (IX+5)=DD3405 | INC (IY+5)=FD3405 | DEC IX=DD2B | DEC IY=FD2B
+      DEC (IX+5)=DD3505 | DEC (IY+5)=FD3505 | LD A,A=7F | LD SP,IX=DDF9 | LD SP,IY=FDF9 | LD SP,HL=F9
+      LD I,A=ED47 | LD R,A=ED4F | LD A,I=ED57 | LD A,R=ED5F | LD B,(IX+5)=DD4605 | LD B,(IY+5)=FD4605
+      LD (IX+5),B=DD7005 | LD (IY+5),B=FD7005 | LD C,(IX+5)=DD4E05 | LD C,(IY+5)=FD4E05 | LD (IX+5),C=DD7105
+      LD (IY+5),C=FD7105 | LD D,(IX+5)=DD5605 | LD D,(IY+5)=FD5605 | LD (IX+5),D=DD7205 | LD (IY+5),D=FD7205
+      LD E,(IX+5)=DD5E05 | LD E,(IY+5)=FD5E05 | LD (IX+5),E=DD7305 | LD (IY+5),E=FD7305 | LD H,(IX+5)=DD6605
+      LD H,(IY+5)=FD6605 | LD (IX+5),H=DD7405 | LD (IY+5),H=FD7405 | LD L,(IX+5)=DD6E05 | LD L,(IY+5)=FD6E05
+      LD (IX+5),L=DD7505 | LD (IY+5),L=FD7505 | LD A,(IX+5)=DD7E05 | LD A,(IY+5)=FD7E05 | LD (IX+5),A=DD7705
+      LD (IY+5),A=FD7705 | LD (IX+5),9=DD360509 | LD (IY+5),9=FD360509 | LD (1234H),BC=ED433412
+      LD BC,(1234H)=ED4B3412 | LD (1234H),DE=ED533412 | LD DE,(1234H)=ED5B3412 | LD (1234H),SP=ED733412
+      LD SP,(1234H)=ED7B3412 | LD IX,1234H=DD213412 | LD (1234H),IX=DD223412 | LD IX,(1234H)=DD2A3412
+      LD IY,1234H=FD213412 | LD (1234H),IY=FD223412 | LD IY,(1234H)=FD2A3412 | IN B,(C)=ED40 | IN C,(C)=ED48
+      IN D,(C)=ED50 | IN E,(C)=ED58 | IN H,(C)=ED60 | IN L,(C)=ED68 | IN A,(C)=ED78 | OUT (C),B=ED41
+      OUT (C),C=ED49 | OUT (C),D=ED51 | OUT (C),E=ED59 | OUT (C),H=ED61 | OUT (C),L=ED69 | OUT (C),A=ED79
+      ADD IX,BC=DD09 | ADD IX,DE=DD19 | ADD IX,IX=DD29 | ADD IX,SP=DD39 | ADD IY,BC=FD09 | ADD IY,DE=FD19
+      ADD IY,IY=FD29 | ADD IY,SP=FD39 | ADD A,(IX+5)=DD8605 | ADD A,(IY+5)=FD8605 | SBC HL,BC=ED42
+      SBC HL,DE=ED52 | SBC HL,HL=ED62 | SBC HL,SP=ED72 | SBC A,(IX+5)=DD9E05 | SBC A,(IY+5)=FD9E05
+      ADC HL,BC=ED4A | ADC HL,DE=ED5A | ADC HL,HL=ED6A | ADC HL,SP=ED7A | ADC A,B=88 | ADC A,C=89 | ADC A,D=8A
+      ADC A,E=8B | ADC A,L=8D | ADC A,(HL)=8E | ADC A,A=8F | ADC A,(IX+5)=DD8E05 | ADC A,(IY+5)=FD8E05
+      POP IX=DDE1 | POP IY=FDE1 | EX (SP),IX=DDE3 | EX (SP),IY=FDE3 | PUSH IX=DDE5 | PUSH IY=FDE5
+      JP (IX)=DDE9 | JP (IY)=FDE9 | JP PO,1234H=E23412 | JP PE,1234H=EA3412 | JP P,1234H=F23412
+      JP M,1234H=FA3412 | RET PO=E0 | RET PE=E8 | RET P=F0 | RET M=F8 | CALL PO,1234H=E43412
+      CALL PE,1234H=EC3412 | CALL P,1234H=F43412 | CALL M,1234H=FC3412 | SUB (IX+5)=DD9605 | SUB (IY+5)=FD9605
+      AND (IX+5)=DDA605 | AND (IY+5)=FDA605 | XOR (IX+5)=DDAE05 | XOR (IY+5)=FDAE05 | OR (IX+5)=DDB605
+      OR (IY+5)=FDB605 | CP (IX+5)=DDBE05 | CP (IY+5)=FDBE05 | RLC (IX+5)=DDCB0506 | RLC (IY+5)=FDCB0506
+      RRC (IX+5)=DDCB050E | RRC (IY+5)=FDCB050E | RL (IX+5)=DDCB0516 | RL (IY+5)=FDCB0516 | RR (IX+5)=DDCB051E
+      RR (IY+5)=FDCB051E | SLA (IX+5)=DDCB0526 | SLA (IY+5)=FDCB0526 | SRA (IX+5)=DDCB052E
+      SRA (IY+5)=FDCB052E | SRL (IX+5)=DDCB053E | SRL (IY+5)=FDCB053E | BIT 0,B=CB40 | BIT 0,C=CB41
+      BIT 0,D=CB42 | BIT 0,E=CB43 | BIT 0,H=CB44 | BIT 0,L=CB45 | BIT 0,(HL)=CB46 | BIT 1,B=CB48
+      BIT 1,C=CB49 | BIT 1,D=CB4A | BIT 1,E=CB4B | BIT 1,H=CB4C | BIT 1,L=CB4D | BIT 1,(HL)=CB4E
+      BIT 2,B=CB50 | BIT 2,C=CB51 | BIT 2,D=CB52 | BIT 2,E=CB53 | BIT 2,H=CB54 | BIT 2,L=CB55
+      BIT 2,(HL)=CB56 | BIT 3,B=CB58 | BIT 3,C=CB59 | BIT 3,D=CB5A | BIT 3,E=CB5B | BIT 3,H=CB5C
+      BIT 3,L=CB5D | BIT 3,(HL)=CB5E | BIT 4,B=CB60 | BIT 4,C=CB61 | BIT 4,D=CB62 | BIT 4,E=CB63
+      BIT 4,H=CB64 | BIT 4,L=CB65 | BIT 4,(HL)=CB66 | BIT 5,B=CB68 | BIT 5,C=CB69 | BIT 5,D=CB6A
+      BIT 5,E=CB6B | BIT 5,H=CB6C | BIT 5,L=CB6D | BIT 5,(HL)=CB6E | BIT 6,B=CB70 | BIT 6,C=CB71
+      BIT 6,D=CB72 | BIT 6,E=CB73 | BIT 6,H=CB74 | BIT 6,L=CB75 | BIT 6,(HL)=CB76 | BIT 7,C=CB79
+      BIT 7,H=CB7C | BIT 7,L=CB7D | BIT 0,(IX+5)=DDCB0546 | BIT 0,(IY+5)=FDCB0546 | BIT 1,(IX+5)=DDCB054E
+      BIT 1,(IY+5)=FDCB054E | BIT 2,(IX+5)=DDCB0556 | BIT 2,(IY+5)=FDCB0556 | BIT 3,(IX+5)=DDCB055E
+      BIT 3,(IY+5)=FDCB055E | BIT 4,(IX+5)=DDCB0566 | BIT 4,(IY+5)=FDCB0566 | BIT 5,(IX+5)=DDCB056E
+      BIT 5,(IY+5)=FDCB056E | BIT 6,(IX+5)=DDCB0576 | BIT 6,(IY+5)=FDCB0576 | BIT 7,(IX+5)=DDCB057E
+      BIT 7,(IY+5)=FDCB057E | RES 2,B=CB90 | RES 2,C=CB91 | RES 2,D=CB92 | RES 2,E=CB93 | RES 2,H=CB94
+      RES 2,L=CB95 | RES 2,(HL)=CB96 | RES 2,A=CB97 | RES 3,B=CB98 | RES 3,C=CB99 | RES 3,D=CB9A
+      RES 3,E=CB9B | RES 3,H=CB9C | RES 3,L=CB9D | RES 3,(HL)=CB9E | RES 3,A=CB9F | RES 4,B=CBA0
+      RES 4,C=CBA1 | RES 4,D=CBA2 | RES 4,E=CBA3 | RES 4,H=CBA4 | RES 4,L=CBA5 | RES 4,(HL)=CBA6
+      RES 4,A=CBA7 | RES 5,B=CBA8 | RES 5,C=CBA9 | RES 5,D=CBAA | RES 5,E=CBAB | RES 5,H=CBAC | RES 5,L=CBAD
+      RES 5,(HL)=CBAE | RES 5,A=CBAF | RES 6,B=CBB0 | RES 6,C=CBB1 | RES 6,D=CBB2 | RES 6,E=CBB3
+      RES 6,H=CBB4 | RES 6,L=CBB5 | RES 6,(HL)=CBB6 | RES 6,A=CBB7 | RES 0,(IX+5)=DDCB0586
+      RES 0,(IY+5)=FDCB0586 | RES 1,(IX+5)=DDCB058E | RES 1,(IY+5)=FDCB058E | RES 2,(IX+5)=DDCB0596
+      RES 2,(IY+5)=FDCB0596 | RES 3,(IX+5)=DDCB059E | RES 3,(IY+5)=FDCB059E | RES 4,(IX+5)=DDCB05A6
+      RES 4,(IY+5)=FDCB05A6 | RES 5,(IX+5)=DDCB05AE | RES 5,(IY+5)=FDCB05AE | RES 6,(IX+5)=DDCB05B6
+      RES 6,(IY+5)=FDCB05B6 | RES 7,(IX+5)=DDCB05BE | RES 7,(IY+5)=FDCB05BE | SET 2,B=CBD0 | SET 2,C=CBD1
+      SET 2,D=CBD2 | SET 2,E=CBD3 | SET 2,H=CBD4 | SET 2,L=CBD5 | SET 2,(HL)=CBD6 | SET 2,A=CBD7
+      SET 3,B=CBD8 | SET 3,C=CBD9 | SET 3,D=CBDA | SET 3,E=CBDB | SET 3,H=CBDC | SET 3,L=CBDD
+      SET 3,(HL)=CBDE | SET 3,A=CBDF | SET 4,B=CBE0 | SET 4,C=CBE1 | SET 4,D=CBE2 | SET 4,E=CBE3
+      SET 4,H=CBE4 | SET 4,L=CBE5 | SET 4,(HL)=CBE6 | SET 4,A=CBE7 | SET 5,B=CBE8 | SET 5,C=CBE9
+      SET 5,D=CBEA | SET 5,E=CBEB | SET 5,H=CBEC | SET 5,L=CBED | SET 5,(HL)=CBEE | SET 5,A=CBEF
+      SET 6,B=CBF0 | SET 6,C=CBF1 | SET 6,D=CBF2 | SET 6,E=CBF3 | SET 6,H=CBF4 | SET 6,L=CBF5
+      SET 6,(HL)=CBF6 | SET 6,A=CBF7 | SET 0,(IX+5)=DDCB05C6 | SET 0,(IY+5)=FDCB05C6 | SET 1,(IX+5)=DDCB05CE
+      SET 1,(IY+5)=FDCB05CE | SET 2,(IX+5)=DDCB05D6 | SET 2,(IY+5)=FDCB05D6 | SET 3,(IX+5)=DDCB05DE
+      SET 3,(IY+5)=FDCB05DE | SET 4,(IX+5)=DDCB05E6 | SET 4,(IY+5)=FDCB05E6 | SET 5,(IX+5)=DDCB05EE
+      SET 5,(IY+5)=FDCB05EE | SET 6,(IX+5)=DDCB05F6 | SET 6,(IY+5)=FDCB05F6 | SET 7,(IX+5)=DDCB05FE
+      SET 7,(IY+5)=FDCB05FE | RST 0=C7 | RST 8=CF | RST 10H=D7 | RST 18H=DF | RST 20H=E7 | RST 28H=EF
+      RST 30H=F7 | RST 38H=FF | RETN=ED45 | RETI=ED4D | DI=F3 | EI=FB | IM 0=ED46 | IM 1=ED56 | IM 2=ED5E
+      DAA=27 | RRD=ED67 | RLD=ED6F | LDI=EDA0 | CPI=EDA1 | INI=EDA2 | OUTI=EDA3 | LDD=EDA8 | CPD=EDA9
+      IND=EDAA | OUTD=EDAB | INIR=EDB2 | OTIR=EDB3 | LDDR=EDB8 | CPDR=EDB9 | INDR=EDBA | OTDR=EDBB
+    `.trim().split(/\s*[|\n]\s*/).map((entry) => entry.split("="));
+    const result = this.assertAssembles(
+      encodings.map(([source]) => source).join("\n"), "Published encodings assemble");
+    encodings.forEach(([source, expectedHex], lineIndex) => {
+      const opcodes = result.instructionDetails?.[lineIndex]?.opcodes ?? [];
+      const actualHex = opcodes.map(formatHex2).join("");
+      this.assert(actualHex === expectedHex, source, `Expected ${expectedHex}, got ${actualHex}`);
+    });
+  }
+
+  testIndexedAndRestartErrors() {
+    this.assertAssemblySuccess("LD A,(IX+127)", [0xdd, 0x7e, 0x7f]);
+    this.assertAssemblySuccess("LD A,(IY-128)", [0xfd, 0x7e, 0x80]);
+    this.assertAssemblyError("LD A,(IX+128)", "displacement");
+    this.assertAssemblyError("LD A,(IY-129)", "displacement");
+    this.assertAssemblyError("RST 9", "RST");
+    this.assertAssemblyError("RST 64", "RST");
+    this.assertAssemblyError("BIT 8,A", "Invalid operand");
+    this.assertAssemblyError("ADD IX,HL", "Invalid operand");
+    for (const name of ["I", "R", "IX", "IY"]) {
+      this.assertAssemblyError(`${name} EQU 5`, "register name");
+    }
   }
 
   testMemoryBoundsAndCompleteParsing() {

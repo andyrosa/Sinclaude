@@ -205,8 +205,8 @@ Selecting a bundled sample creates a short `sample` link. Assembling edited or c
 
 ### Testing:
 - `tester.js`: Testing framework and utilities
-- `z80_assembler_test.js`: Comprehensive assembler test suite (400+ tests)
-- `z80_cpu_emulator_test_runner.js`: Z80 CPU emulator test suite runner (700+ tests)
+- `z80_assembler_test.js`: Comprehensive assembler test suite (900+ tests)
+- `z80_cpu_emulator_test_runner.js`: Z80 CPU emulator test suite runner (1200+ tests)
 - `z80_cpu_emulator_test_cases.js`: Additional CPU emulator test cases
 
 ### Development:
@@ -250,7 +250,7 @@ test("XOR A", "carry=false, zero=false, a=0x00");
 test("CCF", "carry=flip");
 ```
 
-**Available post-conditions:** A,B,C,D,E,H,L registers, PC, SP, zero and carry flags, CPU halted state, memory content, I/O ports
+**Available post-conditions:** A,B,C,D,E,H,L,IX,IY,I registers, PC, SP, zero and carry flags, CPU halted state, memory content, I/O ports. The sign, half, parity, and subtract flags, R, and the interrupt enable state are checked only where a test names them.
 
 ## Current Limitations
 
