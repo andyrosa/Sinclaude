@@ -1,4 +1,4 @@
-const CHESS_ASM = `; 1.3K Chess: 1021 bytes of code and data.
+const CHESS_ASM = `; 1K Chess: 1023 bytes of code and data.
 ; Inspired by David Horne's "Full ZX-81 Chess in 1K", Your Computer, February 1983.
 ; A 0x88 board makes every edge test a single AND. Bit 3 is Black;
 ; bit 4 records movement, so castling needs no separate rights table.
@@ -125,7 +125,7 @@ HUMAN_COMMIT:
 GAME_OVER:
     call CHECK
     ld hl, DRAW_TEXT
-    ld bc, 4
+    ld c, 4 ; SEARCH and CHECK leave B zero.
     jr nc, SHOW_RESULT
     add hl, bc
 SHOW_RESULT:
@@ -235,7 +235,7 @@ PAWN_CAPTURES:
     dec d
     ld b, 2
 PAWN_CAPTURE:
-    ld a, (EP)
+    call READ_EP
     cp d
     call z, APPEND_D
     call nz, CAPTURE_D
@@ -345,6 +345,13 @@ CASTLE_RESTORE:
     ld (hl), c
     ret
 
+READ_EP:
+    ; EP=0 means no target; map 0 to off-board 9 so square a1 (0) never matches.
+    ld a, (EP)
+    or a
+    ret nz
+    ld a, 9
+    ret
 SAME_SIDE:
     ld a, (SIDE)
     xor (hl)
@@ -456,7 +463,7 @@ ATTACK_RETURN:
     ret
 
 MAKE_PAWN:
-    ld a, (EP)
+    call READ_EP
     cp e
     jr nz, MAKE_PROMOTION
     ld a, e
@@ -492,8 +499,7 @@ BEST_MOVE:
 MAKE:
     ld hl, BOARD
     ld de, BACKUP
-    call COPY_130
-    ld hl, FROM
+    call COPY_130 ; Leaves HL at BOARD + 130 = FROM and B zero.
     ld a, (hl)
     inc l
     ld e, (hl)
@@ -573,13 +579,11 @@ SEARCH_FROM:
     call GEN_MOVES
     jr z, SEARCH_NEXT
 SEARCH_TO:
-    ld a, (hl)
     push bc
     push hl
-    ld hl, TO
-    ld (hl), a
-    inc l
-    ld (hl), 5
+    ld l, (hl)
+    ld h, 5
+    ld (TO), hl
 SEARCH_PROMOTION:
     call TRY_MOVE
     call nc, SCORE
