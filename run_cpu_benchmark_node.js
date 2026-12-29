@@ -24,7 +24,7 @@ const WORKING_TREE_EMULATOR = path.join(__dirname, "z80_cpu_emulator.js");
 
 // Program sources are resolved in the worker, after the globals are loaded
 const PROGRAM_SOURCES = {
-  "Space Invader": () => SPACE_INVADER_ASM,
+  "Minimal Self-Hosting OS": () => MINIMAL_OS_ASM,
   "Default program": () => DEFAULT_ASM,
   "JP 0 loop (in-page boot benchmark)": () => "ORG 0\nJP 0",
 };

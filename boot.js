@@ -54,7 +54,7 @@ function loadScripts() {
     "default_asm.js",
     "basics_asm.js",
     "character_set_asm.js",
-    "space_invader_asm.js",
+    "minimal_os_asm.js",
     "claudasaur_asm.js",
     "chess_asm.js",
     "bug_hunt_asm.js",
