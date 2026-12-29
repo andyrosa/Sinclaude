@@ -10,7 +10,7 @@ global.Z80AssemblerTestClass = require("./z80_assembler_test.js");
 global.Z80CPUEmulatorTestClass = require("./z80_cpu_emulator_test_runner.js");
 global.DEFAULT_ASM = require("./default_asm.js");
 global.BASICS_ASM = require("./basics_asm.js");
-global.SPACE_INVADER_ASM = require("./space_invader_asm.js");
+global.MINIMAL_OS_ASM = require("./minimal_os_asm.js");
 
 // Where the suites write when run from a terminal
 global.TERMINAL_TEST_SINKS = {

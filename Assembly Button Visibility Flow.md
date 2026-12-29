@@ -24,7 +24,7 @@ Button visibility management only applies to **narrow viewports** (≤768px widt
 ### 1. Empty State
 - **Trigger**: Assembly text area is empty or contains only whitespace
 - **CSS Class**: `.assembly-empty-state`
-- **Visible Buttons**: Only the 3 load buttons (Load Default, Load Basics, Load Space Invader)
+- **Visible Buttons**: Only the load buttons
 - **Hidden Buttons**: Clear and Assemble and Run
 - **Purpose**: Guide users to load example code when starting fresh
 
