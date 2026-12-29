@@ -9,7 +9,7 @@ function verifyChess(createCPU = () => new Z80CPU()) {
   const image = new Uint8Array(65536);
   Z80Assembler.loadOpcodesIntoMemory(image, assembled.instructionDetails);
   assert.equal(assembled.instructionDetails.reduce((n, line) => n + line.opcodes.length, 0), s.END_CODE, 'Payload is contiguous, with no hidden address gaps');
-  assert.ok(s.END_CODE <= 1234, 'Keep the complete game within the measured byte budget');
+  assert.ok(s.END_CODE <= 1023, 'Keep the complete game within the measured byte budget');
   for (const name of ['FROM', 'TO', 'TARGET']) assert.equal(s[name] >> 8, s.BOARD >> 8, name + ': state and board share a page');
   for (const name of ['GLYPHS','VALUES']) assert.equal(s[name] >> 8, (s[name] + 6) >> 8, name + ': lookup stays within one page');
   const squares = Array.from({length: 64}, (_, i) => (i >> 3) * 16 + i % 8);
@@ -233,7 +233,26 @@ function verifyChess(createCPU = () => new Z80CPU()) {
     assert.equal(ZX81.decode(m.memory.slice(60320,60324)), test.check ? 'MATE' : 'DRAW', test.name + ': game-over status');
     assert.deepEqual(m.board(), boardOnly(fenBoard(test.fen)), 'Game over does not change board');
   }
-  console.log(`1.3K Chess passed: ${s.END_CODE} loaded bytes; ${fixtures.length} positions, ${checkedMoves} legal moves, make/undo, positional decisions, ${keyboardTurns} keyboard turns, illegal input, reset, top-left display, mate/stalemate; max ${maxSteps} instructions, ${maxStack} stack bytes (${totalSteps} instructions total).`);
+  for (const noEpA1Fen of [
+    '4k3/8/8/8/8/8/1p6/4K3 b - - 0 1',
+    '4k3/8/8/8/8/8/1p6/r3K3 b - - 0 1',
+    '4k3/8/8/8/8/8/1p6/K7 b - - 0 1',
+  ]) {
+    const trialMachine = machine(noEpA1Fen);
+    trialMachine.memory[s.FROM] = address('b2');
+    trialMachine.call('GENERATE');
+    const generatedTargets = [...trialMachine.memory.slice(s.MOVES, s.MOVES + trialMachine.cpu.regs[3])];
+    assert.equal(generatedTargets.includes(address('a1')), false, `${noEpA1Fen}: EP=0 never matches square a1`);
+    assert.equal(humanMove(trialMachine, 'b2a1q'), false, `${noEpA1Fen}: keyboard rejects illegal b2a1q when EP=0`);
+    const searchMachine = machine(noEpA1Fen);
+    searchMachine.call('SEARCH');
+    assert.notEqual(searchMachine.memory[s.BEST_SCORE], 0, `${noEpA1Fen}: SEARCH completes when EP=0`);
+  }
+  const realA1CaptureMachine = machine('4k3/8/8/8/8/8/pp6/R3K3 b - - 0 1');
+  assert.equal(humanMove(realA1CaptureMachine, 'b2a1q'), true, 'Real capture onto a1 succeeds when EP=0');
+  assert.equal(realA1CaptureMachine.memory[s.BOARD + address('a1')] & 15, 13, 'Promoted black queen lands on a1');
+  assert.equal(realA1CaptureMachine.memory[s.BOARD + address('a2')] & 15, 9, 'Capture onto a1 with EP=0 preserves black pawn on a2');
+  console.log(`1K Chess passed: ${s.END_CODE} loaded bytes; ${fixtures.length} positions, ${checkedMoves} legal moves, make/undo, positional decisions, ${keyboardTurns} keyboard turns, illegal input, reset, top-left display, mate/stalemate; max ${maxSteps} instructions, ${maxStack} stack bytes (${totalSteps} instructions total).`);
   return {machine, symbols: s, fixtures, address, fenBoard};
 }
 module.exports = verifyChess;

@@ -6,7 +6,7 @@ const SIMULATOR_SAMPLES = {
     { id: "basics", name: "Debugger Test", source: BASICS_ASM },
     { id: "minimalOs", name: "Minimal Self-Hosting OS", source: MINIMAL_OS_ASM },
     { id: "claudasaur", name: "'Claudasaur'", source: CLAUDASAUR_ASM },
-    { id: "chess", name: "'1.3K Chess'", source: CHESS_ASM },
+    { id: "chess", name: "'1K Chess'", source: CHESS_ASM },
     { id: "bugHunt", name: "'Bug Hunt'", source: BUG_HUNT_ASM },
   ],
 };
