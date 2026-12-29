@@ -8,7 +8,6 @@ global.Z80CPU = require("./z80_cpu_emulator.js");
 global.runZ80CPUEmulatorTestClass = require("./z80_cpu_emulator_test_cases.js");
 global.Z80AssemblerTestClass = require("./z80_assembler_test.js");
 global.Z80CPUEmulatorTestClass = require("./z80_cpu_emulator_test_runner.js");
-global.DEFAULT_ASM = require("./default_asm.js");
 global.BASICS_ASM = require("./basics_asm.js");
 global.MINIMAL_OS_ASM = require("./minimal_os_asm.js");
 

@@ -4,7 +4,6 @@ const SIMULATOR_SAMPLES = {
   samples: [
     { id: "characterSet", name: "Character Set Test", source: CHARACTER_SET_ASM },
     { id: "basics", name: "Debugger Test", source: BASICS_ASM },
-    { id: "performance", name: "Performance Test", source: DEFAULT_ASM },
     { id: "minimalOs", name: "Minimal Self-Hosting OS", source: MINIMAL_OS_ASM },
     { id: "claudasaur", name: "'Claudasaur'", source: CLAUDASAUR_ASM },
     { id: "chess", name: "'1.3K Chess'", source: CHESS_ASM },

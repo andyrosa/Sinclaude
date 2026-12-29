@@ -51,7 +51,6 @@ function loadScripts() {
     "z80_cpu_emulator.js",
     "z80_cpu_emulator_test_cases.js",
     "z80_cpu_emulator_test_runner.js",
-    "default_asm.js",
     "basics_asm.js",
     "character_set_asm.js",
     "minimal_os_asm.js",
